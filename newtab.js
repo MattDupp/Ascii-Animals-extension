@@ -117,10 +117,17 @@ const CR_LEG = [140, 140, 148];
 const FF_HALO = [210, 240, 120];
 const HB_BEAK = [132, 128, 120]; // dark in life, but it has to show on a night-dark page
 const HB_TAIL = [44, 50, 58];
+const JF_GLOW = [70, 214, 255];
+const CRAB_SAND = [196, 168, 122];
+const CRAB_SAND_DARK = [150, 124, 88];
+const CRAB_SAND_WET = [112, 88, 60];
+const CRAB_EYE = [236, 232, 220];
+const JF_CORE = [200, 250, 255];
 
 // shared state set by the simulation (read by some animals)
 const mood = { night: 0, dawn: 0, dusk: 0 }; // 0..1 time-of-day weights
-const flock = { turn: 0 }; // cranes: extra heading added by taps
+const flock = { v: null }; // cranes: the V formation a click sets up
+const school = { ball: null }; // minnows: the bait ball a click sets up
 
 /* =========================================================================
    Animals
@@ -173,8 +180,63 @@ const ANIMALS = [
     mode: "flow",
     hoverShy: true,
     scene: "meadow",
-    hint: "Click to scatter the butterflies",
-    tapHelp: "Scatters the butterflies. They also shy away from the pointer.",
+    hint: "Click to plant flowers for the butterflies",
+    tapHelp: "Plants a few flowers. The nearest butterflies fly over and land on them for a while. They shy away from the pointer.",
+    onTap(x, y, A) {
+      const s = R.cell * settings.size;
+      const free = livingOf(A).filter((e) => !e.perch);
+      for (const [ou, ov] of [[0, 0], [-19, 6], [19, 9]]) {
+        const f = addFlower(clamp(x + ou * s, 3 * R.cell, R.W - 3 * R.cell), clamp(y + ov * s, 4 * R.cell, R.H - 8 * R.cell));
+        // the nearest butterfly without a flower comes to this one
+        let best = null;
+        let bestD = Infinity;
+        for (const e of free) {
+          if (e.perch) continue;
+          const d = Math.hypot(e.x - f.x, e.y - f.y);
+          if (d < bestD) {
+            bestD = d;
+            best = e;
+          }
+        }
+        if (best) {
+          best.perch = { f, state: "fly", t0: simTime, ang: -Math.PI / 2 + rand(-0.6, 0.6) };
+          f.seat = best;
+        }
+      }
+      addRipple(x, y, { dur: 0.7, maxR: 3, chars: "*", color: [250, 220, 120], alpha: 0.7 });
+    },
+    behave(e, t, dt, k) {
+      const p = e.perch;
+      if (!p) return null;
+      const f = p.f;
+      // the flower is gone or wilting, or it took too long to get there
+      if (!props.includes(f) || f.age > f.life - 2.5 || (p.state === "fly" && t - p.t0 > 15)) {
+        e.perch = null;
+        if (f.seat === e) f.seat = null;
+        return null;
+      }
+      if (p.state === "fly") {
+        const dx = f.x - e.x;
+        const dy = f.y - e.y;
+        const d = Math.hypot(dx, dy) || 1;
+        // about a second and a half to cross most distances
+        if (d > 3 * R.cell) return { dx: dx / d, dy: dy / d, boost: boostFor(e, k, clamp(d / R.cell / 1.5, 4, 16) / 0.85), turnMul: 4 };
+        Object.assign(p, { state: "sit", st: t, sx: e.x, sy: e.y, until: t + rand(3, 6) });
+      }
+      if (t > p.until) {
+        e.perch = null;
+        f.seat = null;
+        return null;
+      }
+      // settle onto the flower, then sit with the wings slowly opening and closing
+      // the thorax over the middle of the flower
+      const m = smoothstep(0, 0.6, t - p.st);
+      e.x = lerp(p.sx, f.x - Math.cos(e.heading) * 2.4 * k * R.cell, m);
+      e.y = lerp(p.sy, f.y - Math.sin(e.heading) * 2.4 * k * R.cell, m);
+      e.heading += angleDiff(p.ang, e.heading) * Math.min(1, dt * 4);
+      e.angVel = 0;
+      return "placed";
+    },
     direction: 30,
     spread: 0.3,
     trail: { chars: ".'`·", color: [90, 150, 255], life: 1.1, at: [[-4, 0]] },
@@ -189,6 +251,11 @@ const ANIMALS = [
       e.f = 0.14 + 0.86 * Math.pow(c, 0.75);
       // each downstroke gives a little lurch forward
       e.speedMod = 0.6 + 0.8 * Math.max(0, Math.sin(e.phase));
+      // sitting on a flower: wings held up (closed, seen from above), opened now and then
+      if (e.perch && e.perch.state === "sit") {
+        e.phaseMod = 0.3;
+        e.f = 0.1 + 0.9 * Math.pow(c, 9);
+      }
     },
     wobble(e, t) {
       return 0.55 * Math.sin(t * 1.7 + e.seed * 5) + 0.25 * Math.sin(t * 3.3 + e.seed) + 0.2 * Math.sin(t * 7.1 + e.seed * 3);
@@ -238,6 +305,18 @@ const ANIMALS = [
     scene: "pond",
     hint: "Click the water to feed the koi",
     tapHelp: "Drops food pellets. Nearby koi rush over to eat them.",
+    onTap(x, y) {
+      const n = 6 + ((Math.random() * 4) | 0);
+      for (let i = 0; i < n; i++) {
+        const a = rand(0, TAU);
+        const r = Math.sqrt(Math.random()) * 2.6 * R.cell;
+        const sp = rand(0.3, 1.2) * R.cell;
+        foods.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, age: 0, life: rand(14, 18), tint: rand(0.85, 1.12) });
+      }
+      while (foods.length > 80) foods.shift();
+      addRipple(x, y, { dur: 1.4, maxR: 8, chars: "~", color: [170, 205, 235] });
+      addRipple(x, y, { dur: 0.5, maxR: 2.5, chars: "°", color: [220, 235, 250] }); // the splash
+    },
     retarget: [2.5, 6],
     direction: 0,
     spread: 0.9,
@@ -298,15 +377,19 @@ const ANIMALS = [
     turn: 0.6,
     phaseRate: 2.6,
     mode: "flow",
-    scareFloor: 0.35,
-    scarePush: true,
     scene: "deep",
-    rippleChars: "°",
-    hint: "Click to make the jellyfish pulse away",
-    tapHelp: "Nearby jellyfish pulse and drift away from the click.",
-    onScare(e) {
-      // start a fresh contraction, unless one is already under way
-      if ((e.c || 0) < 0.15) e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01;
+    hint: "Click to send a wave of light through the jellyfish",
+    tapHelp: "A ring of light spreads from the click; each jellyfish glows and pulses as it passes.",
+    onTap(x, y, A) {
+      const maxR = Math.hypot(R.W, R.H) * 0.75;
+      const dur = 2.6;
+      addRipple(x, y, { dur, maxR: maxR / R.cell, chars: "o·", color: [150, 240, 255] });
+      addRipple(x, y, { dur: dur * 0.9, maxR: (maxR / R.cell) * 0.82, chars: "·", color: JF_GLOW, alpha: 0.5, sparse: 2 });
+      for (const e of livingOf(A)) {
+        // when the ring (which slows as it spreads) reaches this jellyfish
+        const d = Math.min(1, Math.hypot(e.x - x, e.y - y) / maxR);
+        e.glowIn = (1 - Math.pow(1 - d, 1 / 2.2)) * dur;
+      }
     },
     direction: 0,
     spread: 0.12,
@@ -327,29 +410,55 @@ const ANIMALS = [
       // the push lags behind the squeeze
       e.thrust = (e.thrust || 0) + (c - (e.thrust || 0)) * (1 - Math.exp(-3 * dt));
       e.speedMod = 0.3 + 1.6 * e.thrust;
+      // the wave of light: a quick flare that lingers, and a fresh pulse
+      if (e.glowIn != null) {
+        e.glowIn -= dt;
+        if (e.glowIn <= 0) {
+          e.glowIn = null;
+          e.glowAge = 0;
+          if (c < 0.15) e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01;
+        }
+      }
+      let lum = 0;
+      if (e.glowAge != null) {
+        e.glowAge += dt;
+        lum = e.glowAge < 0.15 ? e.glowAge / 0.15 : Math.exp(-(e.glowAge - 0.15) / 1.1);
+        if (e.glowAge > 6) e.glowAge = null;
+      }
+      e.lum = lum;
+      const P = e.pal;
+      if (lum > 0.01) {
+        e.gBell = mix(P.bell, JF_GLOW, lum * 0.85);
+        e.gCore = mix(P.core, JF_CORE, lum * 0.85);
+        e.gArm = mix(P.arm, JF_GLOW, lum * 0.9);
+      } else {
+        e.gBell = P.bell;
+        e.gCore = P.core;
+        e.gArm = P.arm;
+      }
     },
     wobble(e, t) {
       return 0.18 * Math.sin(t * 0.4 + e.seed * 3);
     },
     sample(u, v, e) {
       const av = Math.abs(v);
-      const P = e.pal;
+      const lum = e.lum || 0;
       if (u >= -0.5) {
         const d = sq(Math.max(u, 0) / e.H) + sq(v / e.Rw);
         if (d < 1) {
           if (u < 0 && (Math.floor((v + 40) * 0.8) & 1) === 1) return false;
-          const glow = 1 + 0.35 * e.c;
+          const glow = 1 + 0.35 * e.c + 0.4 * lum;
           // see-through bell with a bright rim and core
-          if (d < 0.3) return hit(P.core, 0.92, 0.2, glow);
-          if (d > 0.8) return hit(P.bell, 0.9, 0.1, 1.1 * glow);
-          return hit(P.bell, 0.58, 0.15, glow);
+          if (d < 0.3) return hit(e.gCore, 0.92, 0.2, glow);
+          if (d > 0.8) return hit(e.gBell, 0.9, 0.1, 1.1 * glow);
+          return hit(e.gBell, Math.min(1, 0.58 + 0.3 * lum), 0.15, glow);
         }
         return false;
       }
       const depth = -u;
       if (depth > 16) return false;
       const armW = 1.5 + 0.5 * Math.sin(e.phase * 0.8 + depth * 0.6);
-      if (depth < 8.5 && av < armW * (1 - depth / 12)) return glyph(")}({~", P.arm, 0.95 - depth * 0.05);
+      if (depth < 8.5 && av < armW * (1 - depth / 12)) return glyph(")}({~", e.gArm, Math.min(1, (0.95 - depth * 0.05) * (1 + 0.5 * lum)));
       const pull = 1 - 0.12 * e.c;
       const sway = depth / 12;
       const half = thick(e, 0.6);
@@ -358,12 +467,12 @@ const ANIMALS = [
         const ph = e.phase * 0.7 + depth * 0.42 + k;
         const cx = k * pull + 0.9 * Math.sin(ph) * sway;
         if (Math.abs(v - cx) < half) {
-          const a = 0.85 * (1 - depth / 16);
+          const a = Math.min(1, 0.85 * (1 - depth / 16) * (1 + 0.6 * lum));
           // pulses of ":" travel down each tentacle; elsewhere the glyph follows its slope
           const flow = (((depth * 0.7 - e.phase * 0.8) % 3) + 3) % 3;
-          if (flow < 0.5) return glyph(":", P.arm, a, 0.8);
+          if (flow < 0.5) return glyph(":", e.gArm, a, 0.8);
           const slope = 0.9 * (Math.cos(ph) * 0.42 * sway + Math.sin(ph) / 12);
-          return glyph(slash(e.ang - Math.atan(slope)), P.arm, a, 0.8);
+          return glyph(slash(e.ang - Math.atan(slope)), e.gArm, a, 0.8);
         }
       }
       return false;
@@ -380,10 +489,64 @@ const ANIMALS = [
     turnResp: 16,
     phaseRate: 38,
     mode: "wander",
-    hoverShy: true,
     scene: "reeds",
-    hint: "Click to send the dragonflies darting",
-    tapHelp: "Sends nearby dragonflies darting off. They hover, then dart.",
+    hint: "Click to call a dragonfly over",
+    tapHelp: "The nearest dragonfly comes over and hovers beside your pointer, following it for a while.",
+    onTap(x, y, A) {
+      const live = livingOf(A);
+      const following = live.filter((e) => e.follow).sort((a, b) => a.follow.until - b.follow.until);
+      // two visitors at most: the one that came first goes back to its business
+      if (following.length >= 2) following.shift().follow = null;
+      let best = null;
+      let bestD = Infinity;
+      for (const e of live) {
+        if (e.follow) continue;
+        const d = Math.hypot(e.x - x, e.y - y);
+        if (d < bestD) {
+          bestD = d;
+          best = e;
+        }
+      }
+      if (best) {
+        const side = following.length ? -following[0].follow.side : best.x < x ? -1 : 1;
+        best.follow = { until: simTime + 9, side, x, y, jx: 0, jy: 0, next: 0 };
+      }
+      addRipple(x, y, { dur: 0.6, maxR: 2.5, chars: "·", color: [140, 230, 230], alpha: 0.7 });
+    },
+    behave(e, t, dt, k) {
+      const f = e.follow;
+      if (!f) return null;
+      if (t > f.until) {
+        e.follow = null;
+        return null;
+      }
+      if (pointer.active) {
+        f.x = pointer.x;
+        f.y = pointer.y;
+      }
+      // keeps shifting its spot a little, the way dragonflies do
+      if (t >= f.next) {
+        f.jx = rand(-2, 2);
+        f.jy = rand(-2.5, 1.5);
+        f.next = t + rand(0.8, 1.8);
+      }
+      const tx = f.x + (f.side * 9 + f.jx) * k * R.cell;
+      const ty = f.y + (-3 + f.jy) * k * R.cell;
+      const dx = tx - e.x;
+      const dy = ty - e.y;
+      const d = Math.hypot(dx, dy) || 1;
+      e.turnMod = 2.5;
+      if (d > 2 * R.cell) {
+        // a quick dart to catch up: about half a second for most distances
+        e.darting = true;
+        e.speedMod = 1;
+        return { dx: dx / d, dy: dy / d, boost: boostFor(e, k, clamp(d / R.cell / 0.5, 6, 50)), turnMul: 4 };
+      }
+      // hovering beside the pointer, looking at it
+      e.darting = false;
+      e.speedMod = 0.04;
+      return { dx: f.x - e.x, dy: f.y - e.y, boost: 1, turnMul: 2 };
+    },
     retarget: [0.8, 2.6],
     direction: 60,
     spread: 0.55,
@@ -437,14 +600,69 @@ const ANIMALS = [
     phaseRate: 2.6,
     mode: "wander",
     gaitLock: true,
-    scareFloor: 0,
     scene: "lilies",
-    rippleChars: "o°",
-    hint: "Click to make the frogs leap",
-    tapHelp: "Nearby frogs leap away from the click.",
-    onScare(e) {
-      // leap right away, unless already in the air
-      if (!e.airborne) e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01;
+    hint: "Click to give the frogs a fly to catch",
+    tapHelp: "A fly buzzes where you click. The nearest frog turns, hops closer and catches it with its tongue.",
+    onTap(x, y, A) {
+      const flies = props.filter((p) => p.type === "fly" && !p.caught);
+      if (flies.length >= 3) removeProp(flies[0]);
+      const fly = { type: "fly", x, y, ax: x, ay: y, age: 0, life: 16, seed: rand(0, 100), caught: false, frozen: false, frog: null };
+      props.push(fly);
+      let best = null;
+      let bestD = Infinity;
+      for (const e of livingOf(A)) {
+        if (e.hunt) continue;
+        const d = Math.hypot(e.x - x, e.y - y);
+        if (d < bestD) {
+          bestD = d;
+          best = e;
+        }
+      }
+      if (best) {
+        best.hunt = { fly, state: "stalk", close: false };
+        fly.frog = best;
+      }
+    },
+    behave(e, t, dt, k) {
+      const h = e.hunt;
+      if (!h) return null;
+      const f = h.fly;
+      if (!props.includes(f)) {
+        e.hunt = null;
+        e.tongue = 0;
+        return null;
+      }
+      const mouth = 5.2 * k * R.cell;
+      const mx = e.x + Math.cos(e.heading) * mouth;
+      const my = e.y + Math.sin(e.heading) * mouth;
+      if (h.state === "tongue") {
+        // out fast, a moment stuck to the fly, then back in
+        const s = (t - h.t0) / 0.42;
+        e.speedMod = 0;
+        e.tongue = s < 0.4 ? s / 0.4 : s < 0.5 ? 1 : Math.max(0, 1 - (s - 0.5) / 0.5);
+        if (s >= 0.4) f.caught = true;
+        if (f.caught) {
+          f.x = lerp(mx, h.tx, e.tongue);
+          f.y = lerp(my, h.ty, e.tongue);
+        }
+        if (s >= 1) {
+          f.frog = null;
+          removeProp(f);
+          e.hunt = null;
+          e.tongue = 0;
+          e.gulpAt = t;
+        }
+        return { dx: Math.cos(e.heading), dy: Math.sin(e.heading), boost: 0, turnMul: 0 };
+      }
+      const want = Math.atan2(f.y - e.y, f.x - e.x);
+      h.close = Math.hypot(f.x - mx, f.y - my) < 11 * k * R.cell;
+      if (h.close && !e.airborne && Math.abs(angleDiff(want, e.heading)) < 0.2) {
+        Object.assign(h, { state: "tongue", t0: t, tx: f.x, ty: f.y });
+        f.frozen = true;
+      }
+      // bigger leaps while the fly is far away
+      const far = Math.hypot(f.x - e.x, f.y - e.y) / (14 * k * R.cell);
+      return { dx: Math.cos(want), dy: Math.sin(want), boost: h.close ? 1 : clamp(far, 1, 2.4), turnMul: 3 };
     },
     retarget: [2, 5],
     direction: 0,
@@ -468,6 +686,13 @@ const ANIMALS = [
       e.turnMod = e.airborne ? 0 : 3; // no steering mid-air; a quick pivot between hops
       e.hop = e.airborne ? 0.14 * Math.sin(Math.PI * s) : 0;
       if (was && !e.airborne && !e.bokeh && e.fade > 0.5) addRipple(e.x, e.y, { dur: 0.6, maxR: 2.4, chars: "°", color: [150, 205, 190], alpha: 0.45 });
+      // hunting: hop more often to get there, sit still once the fly is in reach
+      if (e.hunt) {
+        if (e.hunt.close || e.hunt.state === "tongue") {
+          if (!e.airborne) e.phaseMod = 0;
+        } else e.phaseMod = 1.8;
+      }
+      e.gulp = e.gulpAt ? clamp(1 - (t - e.gulpAt) / 0.7, 0, 1) : 0;
     },
     sample(u, v, e) {
       const av = Math.abs(v);
@@ -478,6 +703,8 @@ const ANIMALS = [
         if (ell(u, av, 3.1, 2.45, pr, pr) < 1) return hit(INK);
         return hit(P.eye, 1, 0.3);
       }
+      // swallowing: the throat puffs out
+      if (e.gulp > 0.05 && ell(u, v, 3.2, 0, 1.3, 2.0 + 1.8 * Math.sin(Math.PI * e.gulp)) < 1) return hit(P.stripe, 1, 0.3);
       const rv = 3.0 * (1 - 0.4 * Math.max(0, (u - 0.4) / 4.6));
       if (ell(u, v, 0.4, 0, 4.6, rv) < 1) {
         if (av < 0.45 && u < 2.6 && u > -3.6) return hit(P.stripe, 1, 0.1);
@@ -511,10 +738,74 @@ const ANIMALS = [
     turn: 0.5,
     phaseRate: 3.4,
     mode: "flow",
-    flock: true,
     scene: "sky",
-    hint: "Click to turn the flock",
-    tapHelp: "Turns the whole flock away from the side you click on.",
+    hint: "Click to gather the cranes into a V",
+    tapHelp: "The crane nearest the click takes the lead and the rest of the flock forms a V behind it for a while.",
+    onTap(x, y, A) {
+      const live = livingOf(A);
+      addRipple(x, y, { dur: 0.9, maxR: 4, chars: "'`", color: [200, 210, 235], alpha: 0.7 });
+      if (live.length < 2) return;
+      // the crane nearest the click leads, out across the open sky towards the middle
+      let lead = live[0];
+      for (const e of live) if (Math.hypot(e.x - x, e.y - y) < Math.hypot(lead.x - x, lead.y - y)) lead = e;
+      const toMid = Math.hypot(R.W / 2 - lead.x, R.H / 2 - lead.y);
+      const h = toMid < Math.min(R.W, R.H) * 0.15 ? lead.heading : Math.atan2(R.H / 2 - lead.y, R.W / 2 - lead.x);
+      const fx = Math.cos(h);
+      const fy = Math.sin(h);
+      // the others fill the arm on their own side, nearest first, keeping the arms even
+      const rest = live.filter((e) => e !== lead).sort((a, b) => Math.hypot(a.x - lead.x, a.y - lead.y) - Math.hypot(b.x - lead.x, b.y - lead.y));
+      const count = { "-1": 0, 1: 0 };
+      lead.slot = null;
+      for (const e of rest) {
+        let side = (e.x - lead.x) * -fy + (e.y - lead.y) * fx >= 0 ? 1 : -1;
+        if (count[side] > count[-side]) side = -side;
+        e.slot = { rank: ++count[side], side };
+      }
+      flock.v = { until: simTime + 14, heading: h, leader: lead, t0: simTime };
+    },
+    behave(e, t, dt, k) {
+      const V = flock.v;
+      if (!V) return null;
+      const L = V.leader;
+      if (t > V.until || L.leaving || !entities.includes(L)) {
+        flock.v = null;
+        return null;
+      }
+      if (e === L) {
+        // near an edge the leader swings the V back round towards the middle
+        const edge = 16 * R.cell;
+        if (L.x < edge || L.x > R.W - edge || L.y < edge || L.y > R.H - edge) {
+          const back = Math.atan2(R.H / 2 - L.y, R.W / 2 - L.x);
+          V.heading += clamp(angleDiff(back, V.heading), -0.45 * dt, 0.45 * dt);
+        }
+        // and eases off while the others catch up
+        return { dx: Math.cos(V.heading), dy: Math.sin(V.heading), boost: lerp(0.55, 1, clamp((t - V.t0) / 5, 0, 1)), turnMul: 3 };
+      }
+      if (!e.slot) return null;
+      const fx = Math.cos(V.heading);
+      const fy = Math.sin(V.heading);
+      // flying as one flock: the same height as the leader, so the same size
+      if (e.z0 == null) e.z0 = e.z;
+      e.z += (L.z - e.z) * Math.min(1, dt * 0.8);
+      const gap = 11 * scaleFor(L) * R.cell;
+      const r = e.slot.rank;
+      // places that fall off screen stay just inside the edge, so no crane wraps away
+      const m = e.A.radius * k * R.cell * 0.5;
+      const sx = clamp(L.x - fx * gap * 0.8 * r - fy * gap * r * e.slot.side, -m, R.W + m);
+      const sy = clamp(L.y - fy * gap * 0.8 * r + fx * gap * r * e.slot.side, -m, R.H + m);
+      const ex = sx - e.x;
+      const ey = sy - e.y;
+      const d = Math.hypot(ex, ey) || 1;
+      const g = d / gap;
+      // far off: straight to its place; close: fly alongside, nudging into it
+      const along = 0.8 * clamp(1.5 - g, 0, 1);
+      const pull = Math.min(1, g * 2);
+      // match the leader's speed on screen, faster when behind its place, slower when ahead
+      const behind = (ex * fx + ey * fy) / gap;
+      const leaderCells = (L.boost || 1) / boostFor(L, scaleFor(L), 1);
+      const want = leaderCells * (1 + clamp(behind * 0.9, -0.5, 1.5)) + Math.min(4, g) * 6;
+      return { dx: fx * along + (ex / d) * pull, dy: fy * along + (ey / d) * pull, boost: clamp(boostFor(e, k, want), 0.3, 12), turnMul: 5 };
+    },
     direction: 315,
     spread: 0.12,
     trail: { chars: "'`.", color: [190, 200, 225], life: 1.0, at: [[-9, 0]] },
@@ -524,12 +815,18 @@ const ANIMALS = [
       { white: [178, 186, 202], black: [74, 78, 90], feather: [100, 106, 122], crown: [200, 56, 56] },
     ],
     prep(e, sway, t, dt) {
-      // now and then a crane holds its wings out and glides
-      e.gliding = vnoise(t * 0.12, 0, e.seed) > 0.62;
+      // now and then a crane holds its wings out and glides; catching up means flapping harder
+      const hurry = (e.boost || 1) > 1.2;
+      // back to its own height once the V breaks up
+      if (e.z0 != null && (!flock.v || !e.slot)) {
+        e.z += (e.z0 - e.z) * Math.min(1, dt * 0.3);
+        if (Math.abs(e.z0 - e.z) < 0.01) e.z0 = null;
+      }
+      e.gliding = !hurry && vnoise(t * 0.12, 0, e.seed) > 0.62;
       if (e.gliding) {
         e.phaseMod = 0;
         e.phase += angleDiff(Math.round(e.phase / TAU) * TAU, e.phase) * Math.min(1, dt * 2.5);
-      }
+      } else if (hurry) e.phaseMod = 1 + (e.boost - 1) * 0.45;
       e.f = 0.55 + 0.45 * Math.cos(e.phase);
       e.span = 3.5 + 9.5 * e.f;
     },
@@ -579,9 +876,17 @@ const ANIMALS = [
     sideways: true,
     gaitLock: true,
     scene: "sand",
-    rippleChars: ":.",
-    hint: "Click near the crabs to startle them",
-    tapHelp: "Startles nearby crabs: claws up, then a sideways scuttle.",
+    hint: "Click near the crabs to make them dig in",
+    tapHelp: "Crabs near the click dig into the sand, eyes peeking out, then pop back up. They scuttle away from the pointer.",
+    onTap(x, y, A) {
+      const reach = tapReach();
+      for (const e of livingOf(A)) {
+        if (Math.hypot(e.x - x, e.y - y) > reach + A.radius * scaleFor(e) * R.cell) continue;
+        if (!e.digAt || simTime > e.digUntil) e.digAt = simTime + rand(0, 0.25);
+        e.digUntil = simTime + rand(3.2, 5);
+      }
+      addRipple(x, y, { dur: 0.8, maxR: Math.max(4, (reach / R.cell) * 0.5), chars: ":.", color: [214, 184, 140], alpha: 0.7 });
+    },
     retarget: [2, 6],
     direction: 90,
     spread: 1,
@@ -593,15 +898,42 @@ const ANIMALS = [
       { shell: [78, 104, 150], dark: [40, 54, 86], claw: [244, 196, 90], fiddler: true }, // fiddler crab
     ],
     prep(e, sway, t) {
-      const scared = e.scared * settings.scare;
+      // a pointer close by: claws up and off sideways
+      const wary = pointer.active && !e.bokeh && Math.hypot(e.x - pointer.x, e.y - pointer.y) < e.A.radius * scaleFor(e) * R.cell + 70 * R.dpr;
       const w = 0.5 + 0.5 * Math.sin(t * 0.7 + e.seed * 11);
-      e.walk = scared > 0.05 ? 1 : smoothstep(0.2, 0.45, w) * w;
+      e.walk = wary ? 1 : smoothstep(0.2, 0.45, w) * w;
       e.speedMod = 1.3 * e.walk;
       e.phaseMod = e.walk;
       e.turnMod = e.walk > 0.1 ? 1 : 0; // only turn while walking
-      // claws open and close; held wide open when startled
-      e.open = scared > 0.05 ? 1 : 0.5 + 0.5 * Math.sin(t * 1.7 + e.seed * 4);
+      // claws open and close; held wide open when wary
+      e.open = wary ? 1 : 0.5 + 0.5 * Math.sin(t * 1.7 + e.seed * 4);
       if (!e.pal.rim) e.pal.rim = mix(e.pal.shell, e.pal.dark, 0.45);
+      // digging in: down in half a second, a few seconds under, up in a third of one
+      let dig = 0;
+      if (e.digAt && t >= e.digAt) {
+        if (t < e.digUntil) dig = smoothstep(0, 0.55, t - e.digAt);
+        else {
+          const b = t - e.digUntil;
+          dig = 1 - smoothstep(0, 0.35, b);
+          if (!e.puffed && !e.bokeh) addRipple(e.x, e.y, { dur: 0.6, maxR: 3.5, chars: ".:'", color: [214, 184, 140], alpha: 0.6 });
+          e.puffed = true;
+          if (b > 0.35) {
+            e.digAt = 0;
+            e.puffed = false;
+          }
+        }
+      }
+      e.dig = dig;
+      if (dig > 0) {
+        e.walk = 0;
+        e.speedMod = 0;
+        e.turnMod = 0;
+        e.open = 0;
+        e.phaseMod = dig < 0.95 ? 3 : 0; // legs scrabble while it digs
+        // freshly dug sand is damp, so darker than the beach around it on paper
+        e.sandA = light ? CRAB_SAND_DARK : CRAB_SAND;
+        e.sandB = light ? CRAB_SAND_WET : CRAB_SAND_DARK;
+      }
     },
     frame(e) {
       // leg joints for this frame: [base u, base v, knee u, knee v, tip u, tip v] per leg
@@ -628,14 +960,28 @@ const ANIMALS = [
     sample(u, v, e) {
       const av = Math.abs(v);
       const P = e.pal;
+      const dig = e.dig || 0;
+      // eyes on stalks at the front edge of the shell (they stay up out of the sand, and catch the light)
+      if (u >= 2.8 && u < 4.5 && Math.abs(av - 1.3) < 0.42) {
+        if (dig > 0.45) return u > 3.8 ? hit(CRAB_EYE, 1, 0.4, 1.2) : hit(P.shell);
+        return u > 3.8 ? hit(INK) : hit(P.dark);
+      }
+      if (dig > 0.05) {
+        const md = ell(u, v, 0, 0, 0.6 + 3.4 * dig, 0.8 + 5.2 * dig);
+        if (md < 1) {
+          // a heap of sand, speckled, lit from the top
+          const n = vnoise(u * 1.4, v * 1.4, e.seed + 9);
+          if (n > 0.72) return glyph(".:", light ? CRAB_SAND_WET : CRAB_SAND_DARK, 0.9);
+          return hit(n > 0.45 ? e.sandA : e.sandB, 1, 0.12, 1.15 - 0.3 * md + 0.06 * u);
+        }
+        if (dig > 0.45) return false; // legs and claws are under the sand
+      }
       const d = ell(u, v, 0, 0, 3.0, 5.0);
       if (d < 1 && u < 3.0) {
         if (vnoise(u * 0.7, v * 0.7 + 5, e.seed) > 0.72) return hit(P.dark);
         if (d > 0.75) return hit(P.rim);
         return hit(P.shell, 1, 0.15, u > 1 && av < 2 ? 1.15 : 1);
       }
-      // eyes on stalks at the front edge of the shell
-      if (u >= 2.8 && u < 4.5 && Math.abs(av - 1.3) < 0.42) return u > 3.8 ? hit(INK) : hit(P.dark);
       // claws (a fiddler has one huge claw)
       const big = P.fiddler ? (v > 0 ? 1.5 : 0.7) : 1;
       const cu = 4.2 + 1.4 * big;
@@ -670,10 +1016,15 @@ const ANIMALS = [
     turn: 1.6,
     phaseRate: 1.4,
     mode: "wander",
-    sync: true,
     scene: "dusk",
     hint: "Click to make the fireflies flash together",
     tapHelp: "Every firefly flashes at once, then they drift out of step again.",
+    onTap(x, y, A) {
+      // every firefly flashes now; their own rhythms pull them apart again
+      // (they start just short of the brightest point, so the answer to a click is instant)
+      for (const e of entities) if (e.A === A && !e.leaving) e.phase = Math.ceil(e.phase / TAU) * TAU + rand(0.3, 0.45);
+      addRipple(x, y, { dur: 1, maxR: 6, chars: "·", color: FF_HALO });
+    },
     retarget: [1.2, 3.5],
     direction: 0,
     spread: 1,
@@ -717,8 +1068,33 @@ const ANIMALS = [
     hoverShy: true,
     zRange: [0.5, 1],
     scene: "stream",
-    hint: "Click to flash the school apart",
-    tapHelp: "The school bursts apart from the click, then gathers again.",
+    hint: "Click to make the school swirl into a ball",
+    tapHelp: "The school swirls into a tight ball around the click, then streams off again. Minnows shy away from the pointer.",
+    onTap(x, y, A) {
+      school.ball = { x, y, until: simTime + 6.5, dir: Math.random() < 0.5 ? -1 : 1, range: Math.max(tapReach() * 3, Math.hypot(R.W, R.H) * 0.32) };
+      for (const e of livingOf(A)) e.ballR = rand(0.25, 1);
+      addRipple(x, y, { dur: 1.2, maxR: 6, chars: "~", color: [170, 200, 230], alpha: 0.6 });
+    },
+    behave(e, t, dt, k) {
+      const B = school.ball;
+      if (!B) return null;
+      if (t > B.until) {
+        school.ball = null;
+        return null;
+      }
+      const rx = e.x - B.x;
+      const ry = e.y - B.y;
+      const d = Math.hypot(rx, ry) || 1;
+      if (d > B.range) return null;
+      // circle the spot, each fish on its own orbit, so the ball fills in
+      const orbit = (3 + 9 * (e.ballR || 0.6)) * R.cell * settings.size;
+      const ux = rx / d;
+      const uy = ry / d;
+      const pull = clamp((d - orbit) / orbit, -1, 3);
+      // rush in from afar (about a second), then circle fast
+      const cells = d > orbit * 2 ? clamp(d / R.cell / 1.1, 10, 40) : 11;
+      return { dx: -uy * B.dir - ux * pull * 1.4, dy: ux * B.dir - uy * pull * 1.4, boost: boostFor(e, k, cells), turnMul: 3.5, crowd: 0.6 };
+    },
     direction: 20,
     spread: 0.6,
     trail: { chars: "·", color: [150, 180, 210], life: 0.6, at: [[-4, 0]] },
@@ -764,12 +1140,41 @@ const ANIMALS = [
     phaseRate: 1.9,
     mode: "flow",
     gaitLock: true,
-    scareFloor: 0,
     scene: "reef",
-    hint: "Click to make the turtles tuck in and glide",
-    tapHelp: "Nearby turtles tuck their flippers in and glide away.",
-    onScare(e) {
-      e.tuck = 1;
+    hint: "Click to call a turtle up close",
+    tapHelp: "The nearest turtle swims up towards you, growing as it rises, glides past, then dives back down.",
+    onTap(x, y, A) {
+      let best = null;
+      let bestD = Infinity;
+      for (const e of livingOf(A)) {
+        if (e.rise) continue;
+        const d = Math.hypot(e.x - x, e.y - y);
+        if (d < bestD) {
+          bestD = d;
+          best = e;
+        }
+      }
+      if (best) best.rise = { t0: simTime, x, y };
+      addRipple(x, y, { dur: 1.2, maxR: 5, chars: "°o", color: [150, 200, 220], alpha: 0.7 });
+    },
+    behave(e, t, dt, k) {
+      const r = e.rise;
+      if (!r) return null;
+      const a = t - r.t0;
+      // rises over 3 s, stays close for 2.5 s, sinks back over 3.5 s
+      e.lift = a < 3 ? 0.9 * smoothstep(0, 3, a) : a < 5.5 ? 0.9 : 0.9 * (1 - smoothstep(5.5, 9, a));
+      if (a > 9) {
+        e.rise = null;
+        e.lift = 0;
+        return null;
+      }
+      if (a > 5.5) return null; // swims on as it sinks
+      if (a > 3) e.tuck = Math.max(e.tuck || 0, 0.5); // glides past with its flippers in
+      const dx = r.x - e.x;
+      const dy = r.y - e.y;
+      const d = Math.hypot(dx, dy) || 1;
+      // gets there in about the three seconds it takes to rise
+      return { dx: dx / d, dy: dy / d, boost: boostFor(e, k, clamp(d / R.cell / 2.5, 1.2, 14)), turnMul: 4 };
     },
     direction: 20,
     spread: 0.35,
@@ -832,8 +1237,68 @@ const ANIMALS = [
     mode: "wander",
     hoverShy: true,
     scene: "garden",
-    hint: "Click to make the hummingbirds zip away",
-    tapHelp: "Nearby hummingbirds zip away. They hover, then dart.",
+    hint: "Click to make a hummingbird dive",
+    tapHelp: "A hummingbird climbs above the spot and swoops down through it in a big U. They shy away from the pointer.",
+    onTap(x, y, A) {
+      let best = null;
+      let bestD = Infinity;
+      for (const e of livingOf(A)) {
+        if (e.dive) continue;
+        const d = Math.hypot(e.x - x, e.y - y);
+        if (d < bestD) {
+          bestD = d;
+          best = e;
+        }
+      }
+      addRipple(x, y, { dur: 0.6, maxR: 2, chars: "·", color: [200, 180, 255], alpha: 0.6 });
+      if (!best) return;
+      const s = R.cell * settings.size;
+      // a U as wide as it is deep; shallower near the top of the page
+      const H = clamp(y - 3 * R.cell, 6 * R.cell, 22 * s);
+      best.dive = { state: "climb", c0: simTime, x, y, W: 30 * s, H, side: best.x < x ? -1 : 1, sparkled: false };
+    },
+    behave(e, t) {
+      const D = e.dive;
+      if (!D) return null;
+      if (D.state === "climb") {
+        const dx = D.x + (D.side * D.W) / 2 - e.x;
+        const dy = D.y - D.H - e.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d > 1.5 * R.cell && t - D.c0 < 6) {
+          e.darting = true;
+          e.speedMod = clamp(d / (5 * R.cell), 0.8, 4);
+          e.turnMod = 1.5;
+          return { dx: dx / d, dy: dy / d, boost: 1, turnMul: 3 };
+        }
+        Object.assign(D, { state: "dive", t0: t, fx: e.x, fy: e.y });
+      }
+      // fastest at the bottom, like a pendulum
+      const tau = clamp((t - D.t0) / 1.5, 0, 1);
+      const s = 0.5 - 0.5 * Math.cos(Math.PI * tau);
+      let px = D.x + D.side * (0.5 - s) * D.W;
+      let py = D.y - D.H * (1 - Math.sin(Math.PI * s));
+      // ease in from wherever the climb ended
+      const join = smoothstep(0, 0.2, tau);
+      px = lerp(D.fx, px, join);
+      py = lerp(D.fy, py, join);
+      const vx = px - e.x;
+      const vy = py - e.y;
+      if (vx * vx + vy * vy > 0.01) e.heading = Math.atan2(vy, vx);
+      e.x = px;
+      e.y = py;
+      e.angVel = 0;
+      e.darting = true;
+      if (!D.sparkled && s > 0.5) {
+        D.sparkled = true;
+        addRipple(D.x, D.y, { dur: 0.8, maxR: 3.5, chars: "·'*", color: [230, 200, 255] });
+      }
+      if (tau >= 1) {
+        e.dive = null;
+        e.darting = false;
+        e.stateEnd = t + 0.8; // hovers a moment before going on
+      }
+      return "placed";
+    },
     retarget: [0.8, 2],
     direction: 0,
     spread: 1,
@@ -903,7 +1368,6 @@ const DEFAULTS = {
   bokeh: true,
   random: false,
   reach: 220,
-  scare: 1,
   tune: defaultTune(),
 };
 
@@ -1877,11 +2341,48 @@ let simTime = 0;
 let current = DEFAULTS.animal; // the animal shown in this tab (can differ from the saved pick in random mode)
 const pointer = { x: -1e9, y: -1e9, active: false };
 const foods = []; // koi pellets: { x, y, vx, vy, age, life, tint }
-const ripples = []; // tap feedback: { x, y, age, dur, maxR, chars, color, alpha }
+const ripples = []; // tap feedback: { x, y, age, dur, maxR, chars, color, alpha, sparse }
+const props = []; // what a click leaves behind: flowers (butterflies), flies (frogs)
+
+function livingOf(A) {
+  return entities.filter((e) => e.A === A && !e.bokeh && !e.leaving);
+}
+
+// the boost that makes an animal cover `cells` per second, whatever its depth and size
+function boostFor(e, k, cells) {
+  const base = e.A.speed * e.speedMul * Math.max(0.1, settings.speed) * (0.55 + 0.45 * e.z) * k * 0.6;
+  return cells / base;
+}
+
+function removeProp(p) {
+  const i = props.indexOf(p);
+  if (i >= 0) props.splice(i, 1);
+  if (p.seat) p.seat.perch = null;
+  if (p.frog) {
+    p.frog.hunt = null;
+    p.frog.tongue = 0;
+  }
+}
+
+const FLOWER_COLS = [
+  [236, 84, 120],
+  [250, 196, 64],
+  [176, 118, 250],
+  [246, 246, 240],
+  [255, 136, 64],
+];
+function addFlower(x, y) {
+  const flowers = props.filter((p) => p.type === "flower");
+  if (flowers.length >= 9) removeProp(flowers[0]);
+  const f = { type: "flower", x, y, age: 0, life: rand(18, 24), col: pick(FLOWER_COLS), turn: rand(0, TAU), side: Math.random() < 0.5 ? -1 : 1, seat: null };
+  props.push(f);
+  return f;
+}
 
 function scaleFor(e) {
   const far = 1 - settings.depth * 0.62;
-  return settings.size * (e.A.scale || 1) * lerp(far, 1.12, e.z) * (e.bokeh ? 1.7 : 1);
+  // e.lift: a turtle swimming up towards you
+  return settings.size * (e.A.scale || 1) * lerp(far, 1.12, e.z) * (e.bokeh ? 1.7 : 1) * (1 + 0.75 * (e.lift || 0));
 }
 
 function makeEntity(A, opts = {}) {
@@ -1913,9 +2414,6 @@ function makeEntity(A, opts = {}) {
     hop: 0,
     lastTrail: -1,
     trailFlip: 0,
-    scared: 0,
-    scareX: 0,
-    scareY: 0,
     k: 1,
     ang: 0,
   };
@@ -1964,7 +2462,9 @@ function showAnimal(id) {
   entities.forEach((e) => (e.leaving = true));
   bokehs.forEach((b) => (b.leaving = true));
   foods.length = 0;
-  flock.turn = 0;
+  props.length = 0;
+  flock.v = null;
+  school.ball = null;
   syncPopulation();
   buildScene(true);
   redraw();
@@ -1996,80 +2496,24 @@ function addRipple(x, y, opts = {}) {
     chars: opts.chars ?? "·",
     color: opts.color ?? [200, 210, 230],
     alpha: opts.alpha ?? 1,
+    sparse: opts.sparse ?? 1, // draw every nth point of a big ring
   });
   if (ripples.length > 24) ripples.shift();
 }
 
+// each animal has its own answer to a click (see onTap in ANIMALS)
 function tap(x, y) {
   if (settings.still) return;
   const A = ANIMAL_BY_ID[current];
-  const pale = mix(A.swatch, WHITE, 0.45);
   hideHint();
-
-  if (A.feeds) {
-    const n = 6 + ((Math.random() * 4) | 0);
-    for (let i = 0; i < n; i++) {
-      const a = rand(0, TAU);
-      const r = Math.sqrt(Math.random()) * 2.6 * R.cell;
-      const s = rand(0.3, 1.2) * R.cell;
-      foods.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, vx: Math.cos(a) * s, vy: Math.sin(a) * s, age: 0, life: rand(14, 18), tint: rand(0.85, 1.12) });
-    }
-    while (foods.length > 80) foods.shift();
-    addRipple(x, y, { dur: 1.4, maxR: 8, chars: "~", color: [170, 205, 235] });
-    addRipple(x, y, { dur: 0.5, maxR: 2.5, chars: "°", color: [220, 235, 250] }); // the splash
-    return;
-  }
-
-  if (A.sync) {
-    // every firefly flashes now; their own rhythms pull them apart again
-    // (they start just short of the brightest point, so the answer to a click is instant)
-    for (const e of entities) if (!e.leaving) e.phase = Math.ceil(e.phase / TAU) * TAU + rand(0.3, 0.45);
-    addRipple(x, y, { dur: 1, maxR: 6, chars: "·", color: FF_HALO });
-    return;
-  }
-
-  if (A.flock) {
-    // turn the whole flock away from the side that was clicked
-    let mx = 0;
-    let my = 0;
-    let n = 0;
-    for (const e of entities) {
-      if (e.leaving) continue;
-      mx += e.x;
-      my += e.y;
-      n++;
-    }
-    if (n) {
-      const dir = ((settings.tune[A.id].direction - 90) * Math.PI) / 180 + flock.turn;
-      const side = Math.cos(dir) * (y - my / n) - Math.sin(dir) * (x - mx / n);
-      flock.turn = clamp(flock.turn + (side > 0 ? -0.9 : 0.9), -1.6, 1.6);
-    }
-  }
-
-  const reach = tapReach();
-  if (settings.scare > 0) {
-    for (const e of entities) {
-      if (e.leaving) continue;
-      const dx = e.x - x;
-      const dy = e.y - y;
-      const d = Math.hypot(dx, dy) || 1;
-      const lim = reach + A.radius * scaleFor(e) * R.cell;
-      if (d > lim) continue;
-      const s = 0.45 + 0.55 * (1 - d / lim);
-      e.scared = Math.max(e.scared, s);
-      e.scareX = dx / d;
-      e.scareY = dy / d;
-      if (A.onScare) A.onScare(e);
-    }
-  }
-  addRipple(x, y, { dur: 0.9, maxR: Math.max(5, (reach / R.cell) * 0.6), chars: A.rippleChars || "·", color: pale });
+  A.onTap(x, y, A);
 }
 
 /* ---------- simulation ---------- */
 
 // boids: swim with the neighbours (alignment), towards them (cohesion) and
 // along a slowly meandering shared course; the crowding pass keeps them apart
-function schoolHeading(e, A, dirRad, tune, t, k, scare) {
+function schoolHeading(e, A, dirRad, tune, t, k) {
   const course = dirRad + (vnoise(t * 0.07, 0.5, 11) - 0.5) * TAU * tune.spread;
   let ax = Math.cos(course) * 0.8;
   let ay = Math.sin(course) * 0.8;
@@ -2092,9 +2536,8 @@ function schoolHeading(e, A, dirRad, tune, t, k, scare) {
     hy += Math.sin(o.heading);
   }
   if (n) {
-    const calm = 1 - Math.min(1, scare * 1.5); // a startled school scatters first, regroups later
-    ax += (hx / n) * 1.1 * calm + (cx / n / lim) * 1.6 * calm;
-    ay += (hy / n) * 1.1 * calm + (cy / n / lim) * 1.6 * calm;
+    ax += (hx / n) * 1.1 + (cx / n / lim) * 1.6;
+    ay += (hy / n) * 1.1 + (cy / n / lim) * 1.6;
   }
   return Math.atan2(ay, ax);
 }
@@ -2107,7 +2550,6 @@ function step(dt) {
   const all = entities.concat(bokehs);
   const reachPx = tapReach();
 
-  flock.turn *= Math.exp(-dt / 12);
   R.sceneMix = Math.min(1, R.sceneMix + dt / 0.9);
   stepScene(dt * motion);
 
@@ -2121,27 +2563,22 @@ function step(dt) {
   }
   for (let i = foods.length - 1; i >= 0; i--) if (foods[i].age > foods[i].life || foods[i].eaten) foods.splice(i, 1);
 
+  stepProps(dt);
+
   for (const r of ripples) r.age += dt;
   for (let i = ripples.length - 1; i >= 0; i--) if (ripples[i].age > ripples[i].dur) ripples.splice(i, 1);
 
   for (const e of all) {
     const A = e.A;
     const tune = settings.tune[A.id];
-    const dirRad = ((tune.direction - 90) * Math.PI) / 180 + (A.flock ? flock.turn : 0);
+    const dirRad = ((tune.direction - 90) * Math.PI) / 180;
 
     e.fade = e.leaving ? Math.max(0, e.fade - dt / 0.6) : Math.min(1, e.fade + dt / 0.9);
-    if (e.scared > 0) e.scared = Math.max(0, e.scared - dt / 1.4);
-    const scare = e.scared * settings.scare;
 
     e.speedMod = 1;
     e.phaseMod = 1;
     e.turnMod = 1;
     A.prep(e, settings.sway, t, dt);
-    if (scare > 0) {
-      const floor = A.scareFloor ?? 0.9;
-      if (floor > 0) e.speedMod = Math.max(e.speedMod, floor);
-      if (e.phaseMod > 0) e.phaseMod = Math.max(e.phaseMod, 1) * (1 + scare * 1.6);
-    }
     // walkers and swimmers move their legs and tails exactly in step with
     // their speed, so they never slide or tread on the spot
     const gait = A.gaitLock ? sp : 0.55 + 0.45 * sp;
@@ -2155,7 +2592,7 @@ function step(dt) {
     if (A.mode === "flow") {
       e.target = dirRad + e.baseOff * Math.PI * tune.spread * 0.35 + (A.wobble ? A.wobble(e, t) * (0.4 + settings.sway * 1.2) : 0);
     } else if (A.mode === "school") {
-      e.target = schoolHeading(e, A, dirRad, tune, t, k, scare);
+      e.target = schoolHeading(e, A, dirRad, tune, t, k);
     } else if (t >= e.retargetAt) {
       e.target = dirRad + rand(-1, 1) * Math.PI * tune.spread;
       e.retargetAt = t + rand(A.retarget[0], A.retarget[1]);
@@ -2166,6 +2603,20 @@ function step(dt) {
     let boost = 1;
     let turnMul = 1;
     let crowd = 1.6;
+
+    // something a click gave it to do takes over the steering
+    const act = A.behave && !e.bokeh && !e.leaving ? A.behave(e, t, dt, k) : null;
+    if (act === "placed") {
+      e.boost = 1; // it set its own position this frame
+      continue;
+    }
+    if (act) {
+      dx = act.dx;
+      dy = act.dy;
+      boost = act.boost ?? 1;
+      turnMul = act.turnMul ?? 1;
+      crowd = act.crowd ?? 0;
+    }
 
     // koi: find the nearest pellet in range and go for it
     if (A.feeds && foods.length && !e.bokeh && !e.leaving) {
@@ -2204,7 +2655,7 @@ function step(dt) {
       }
     }
 
-    if (!e.bokeh) {
+    if (!e.bokeh && crowd > 0) {
       for (const o of entities) {
         if (o === e || o.leaving || Math.abs(o.z - e.z) > 0.35) continue;
         const ox = e.x - o.x;
@@ -2219,14 +2670,7 @@ function step(dt) {
       }
     }
 
-    if (scare > 0 && !e.bokeh && !A.scarePush) {
-      dx += e.scareX * 7 * scare;
-      dy += e.scareY * 7 * scare;
-      boost *= 1 + 2.2 * scare;
-      turnMul *= 1 + 4 * scare;
-    }
-
-    if (A.hoverShy && pointer.active && !e.bokeh) {
+    if (A.hoverShy && !act && pointer.active && !e.bokeh) {
       const px = e.x - pointer.x;
       const py = e.y - pointer.y;
       const d = Math.hypot(px, py);
@@ -2252,13 +2696,6 @@ function step(dt) {
     const v = A.speed * e.speedMul * e.speedMod * sp * parallax * boost * R.cell * k * 0.6;
     e.x += Math.cos(e.heading) * v * dt;
     e.y += Math.sin(e.heading) * v * dt;
-
-    // jellyfish: a startle pushes them aside instead of turning them over
-    if (A.scarePush && scare > 0 && !e.bokeh) {
-      const push = 10 * scare * R.cell * k * Math.max(0.3, sp);
-      e.x += e.scareX * push * dt;
-      e.y += e.scareY * push * dt;
-    }
 
     // crabs walk either way without turning round: face whichever side is closer
     if (A.sideways) {
@@ -2290,6 +2727,22 @@ function step(dt) {
   bokehs = bokehs.filter((e) => !(e.leaving && e.fade <= 0));
 }
 
+function stepProps(dt) {
+  for (const p of props) {
+    p.age += dt;
+    if (p.type !== "fly" || p.frozen || p.caught) continue;
+    // a fly buzzes in loops around a slowly wandering spot
+    p.ax += (vnoise(p.age * 0.3, 1, p.seed) - 0.5) * 6 * R.cell * dt;
+    p.ay += (vnoise(p.age * 0.3, 2, p.seed) - 0.5) * 6 * R.cell * dt;
+    p.x = p.ax + Math.sin(p.age * 6.1 + p.seed) * 1.8 * R.cell + Math.sin(p.age * 13.7) * 0.5 * R.cell;
+    p.y = p.ay + Math.cos(p.age * 7.3 + p.seed * 2) * 1.2 * R.cell;
+  }
+  for (let i = props.length - 1; i >= 0; i--) {
+    const p = props[i];
+    if (p.age > p.life && !p.caught) removeProp(p);
+  }
+}
+
 /* ---------- drawing ---------- */
 
 const glyphs = [];
@@ -2318,7 +2771,7 @@ function rasterize(e, order, buf, transparentBg) {
   const sn = Math.sin(ang) / k;
   // far animals sink into the background; on paper that reads as washed out
   // much sooner than on a dark ground, so they sink less there
-  const bright = e.bokeh ? 1 : lerp(light ? 0.62 : 0.38, 1, e.z);
+  const bright = e.bokeh ? 1 : lerp(light ? 0.62 : 0.38, 1, Math.min(1, e.z + (e.lift || 0)));
   const gk = light ? 1 : bright; // glyph colours darken with depth only on a dark ground
   const fade = e.fade;
   const tick = (simTime * 5) | 0;
@@ -2445,11 +2898,13 @@ function render(dt) {
   glyphs.length = 0;
   lastStyle = "";
 
-  const sorted = entities.slice().sort((a, b) => a.z - b.z);
+  drawFlowers(buf);
+  const sorted = entities.slice().sort((a, b) => a.z + (a.lift || 0) - b.z - (b.lift || 0));
   for (let n = 0; n < sorted.length; n++) {
     rasterize(sorted[n], n, buf, false);
     emitTrails(sorted[n], dt);
   }
+  drawTongues(buf);
   drawFood(buf);
   drawOver(buf);
   if (light) castShadows(buf);
@@ -2491,6 +2946,7 @@ function render(dt) {
     ctx.fillText(glyphs[g + 7], i * R.cell + half, j * R.cell + half);
   }
 
+  drawFlies(half);
   drawRipples(half);
 
   // out-of-focus foreground animals
@@ -2523,6 +2979,110 @@ function drawFood(buf) {
   }
 }
 
+// blend a colour into one cell of the frame (natural colours on paper)
+function paintCell(buf, idx, c, a) {
+  let r = c[0];
+  let g = c[1];
+  let b = c[2];
+  if (light) {
+    natural(r, g, b, 0.92);
+    r = lit[0];
+    g = lit[1];
+    b = lit[2];
+  }
+  const p = buf[idx];
+  buf[idx] = pack(lerp(p & 255, r, a), lerp((p >>> 8) & 255, g, a), lerp((p >>> 16) & 255, b, a));
+  if (light && a > R.shadow[idx]) R.shadow[idx] = a;
+}
+
+// butterflies' flowers: a stem grows, then the petals open; they wilt at the end
+const FLOWER_STEM = [70, 132, 60];
+const FLOWER_LEAF = [96, 164, 72];
+const FLOWER_EYE = [236, 182, 56];
+const FLOWER_EYE_DARK = [150, 92, 40];
+function drawFlowers(buf) {
+  const s = Math.max(0.7, settings.size);
+  const occ = R.occ;
+  for (const f of props) {
+    if (f.type !== "flower") continue;
+    const a = 1 - smoothstep(f.life - 3, f.life, f.age);
+    if (a <= 0.02) continue;
+    const head = 3.4 * s * smoothstep(0.25, 0.65, f.age) * (1 - 0.25 * (1 - a));
+    const stem = 8 * s * smoothstep(0, 0.35, f.age);
+    const cx = f.x / R.cell;
+    const cy = f.y / R.cell;
+    const i0 = Math.max(0, Math.floor(cx - head - 3 * s));
+    const i1 = Math.min(R.cols - 1, Math.ceil(cx + head + 3 * s));
+    const j0 = Math.max(0, Math.floor(cy - head - 1));
+    const j1 = Math.min(R.rows - 1, Math.ceil(cy + stem + 1));
+    const eye = f.col[1] > 180 && f.col[2] < 100 ? FLOWER_EYE_DARK : FLOWER_EYE;
+    for (let j = j0; j <= j1; j++) {
+      const dy = j + 0.5 - cy;
+      for (let i = i0; i <= i1; i++) {
+        const dx = i + 0.5 - cx;
+        const d = Math.hypot(dx, dy);
+        let c = null;
+        let k = 1;
+        if (head > 0.3 && d < head) {
+          if (d < head * 0.36) c = eye;
+          else {
+            const petal = 0.62 + 0.38 * Math.abs(Math.cos((Math.atan2(dy, dx) + f.turn) * 2.5));
+            if (d < head * petal) {
+              c = f.col;
+              k = 1.1 - 0.3 * (d / head);
+            }
+          }
+        } else if (dy > 0 && dy < stem && Math.abs(dx) < 0.55) c = FLOWER_STEM;
+        else if (stem > 3 && ell(dx, dy, f.side * 1.4, stem * 0.6, 1.5, 0.65) < 1) c = FLOWER_LEAF;
+        if (!c) continue;
+        const idx = j * R.cols + i;
+        paintCell(buf, idx, k === 1 ? c : [c[0] * k, c[1] * k, c[2] * k], a);
+        if (occ[idx] < 0) occ[idx] = 0;
+      }
+    }
+  }
+}
+
+// a frog's tongue, from the mouth to the fly
+const TONGUE = [230, 98, 120];
+function drawTongues(buf) {
+  for (const e of entities) {
+    if (!(e.tongue > 0) || !e.hunt || e.hunt.state !== "tongue") continue;
+    const k = scaleFor(e);
+    const mx = (e.x + Math.cos(e.heading) * 5.2 * k * R.cell) / R.cell;
+    const my = (e.y + Math.sin(e.heading) * 5.2 * k * R.cell) / R.cell;
+    const tx = lerp(mx, e.hunt.tx / R.cell, e.tongue);
+    const ty = lerp(my, e.hunt.ty / R.cell, e.tongue);
+    const n = Math.ceil(Math.hypot(tx - mx, ty - my) * 2) + 1;
+    for (let q = 0; q <= n + 2; q++) {
+      // the last few points make a sticky blob at the tip
+      const tip = q > n;
+      const s = tip ? 1 : q / n;
+      const i = Math.floor(lerp(mx, tx, s) + (tip ? (q === n + 1 ? 0.5 : -0.5) * Math.sin(e.heading) : 0));
+      const j = Math.floor(lerp(my, ty, s) + (tip ? (q === n + 1 ? -0.5 : 0.5) * Math.cos(e.heading) : 0));
+      if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+      const idx = j * R.cols + i;
+      paintCell(buf, idx, TONGUE, 1);
+      R.occ[idx] = 32002;
+    }
+  }
+}
+
+// flies buzz as a small glyph above everything
+const FLY = [214, 220, 200];
+function drawFlies(half) {
+  for (const p of props) {
+    if (p.type !== "fly") continue;
+    const a = clamp(p.age / 0.2, 0, 1) * clamp(p.life - p.age, 0, 1);
+    if (a <= 0.02) continue;
+    const i = Math.floor(p.x / R.cell);
+    const j = Math.floor(p.y / R.cell);
+    if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+    setStyle(ink(FLY[0], FLY[1], FLY[2], a));
+    ctx.fillText(p.caught ? "·" : (simTime * 20) & 1 ? "*" : "+", i * R.cell + half, j * R.cell + half);
+  }
+}
+
 // scene cells that sit above the animals (lily pads over the koi)
 function drawOver(buf) {
   const over = R.over;
@@ -2550,7 +3110,7 @@ function drawRipples(half) {
     const n = Math.max(8, Math.ceil(TAU * radius * 1.15));
     setStyle(ink(rp.color[0], rp.color[1], rp.color[2], alpha));
     let lastKey = -1;
-    for (let q = 0; q < n; q++) {
+    for (let q = 0; q < n; q += rp.sparse) {
       const a = (q / n) * TAU;
       const i = Math.floor(ci + Math.cos(a) * radius);
       const j = Math.floor(cj + Math.sin(a) * radius);
@@ -3034,7 +3594,6 @@ const CONTROLS = [
   { key: "random", label: "Random animal each new tab", type: "switch" },
   { section: "Interaction" },
   { key: "reach", label: "Click reach", type: "range", min: 80, max: 480, step: 10, fmt: (v) => `${v | 0}px` },
-  { key: "scare", label: "Startle strength", type: "range", min: 0, max: 2, step: 0.05, fmt: (v) => (v ? v.toFixed(2) : "off"), when: () => !ANIMAL_BY_ID[current].feeds && !ANIMAL_BY_ID[current].sync },
   { section: "Movement" },
   { key: "density", label: "Density", type: "range", min: 0.2, max: 2.5, step: 0.05, fmt: (v) => v.toFixed(2) },
   { key: "speed", label: "Speed", type: "range", min: 0.1, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) },

@@ -5,7 +5,7 @@
 # ASCII Animals New Tab
 
 **A calm, animated new tab page for Chrome.**
-Pixel and ASCII animals drift through little scenes behind a frosted-glass search bar. Feed the koi, startle the frogs, make the fireflies flash.
+Pixel and ASCII animals drift through little scenes behind a frosted-glass search bar. Feed the koi, toss a fly to the frogs, plant flowers for the butterflies.
 
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
 [![Version](https://img.shields.io/github/v/release/Pawan-webdeveloper/Ascii-Animals-extension?label=version&color=8b5cf6)](https://github.com/Pawan-webdeveloper/Ascii-Animals-extension/releases)
@@ -39,7 +39,7 @@ Pixel and ASCII animals drift through little scenes behind a frosted-glass searc
 - 🦋 **Eleven animals** — butterflies, koi, jellyfish, dragonflies, frogs, cranes, crabs, fireflies, minnows, sea turtles and hummingbirds, each with its own movement and personality.
 - 🏞️ **Scenes** — each animal has its own backdrop: a meadow, a koi pond with lily pads, the deep sea, reeds, open sky, a beach, a stream, a reef, a garden.
 - 🌅 **Time of day** — dawn, dusk and night tint the scene to match your clock, with stars in the night sky.
-- 🖱️ **Interactive** — click empty space to feed the koi, scatter the minnows, turn the cranes or make every firefly flash at once. Some animals shy away from your cursor.
+- 🖱️ **A different game for every animal** — click empty space to plant flowers for the butterflies, feed the koi, toss the frogs a fly, call a turtle up close, send a hummingbird into a dive… Some animals also shy away from your cursor.
 - 🔍 **Glass search bar** — search with your default search engine or type a web address and press Enter.
 - ⭐ **Shortcuts** — your most visited sites, or a list of up to 8 sites you pick yourself, appear under the search bar.
 - 🌗 **Light and dark** — follows your system appearance (macOS, Windows), or pick one. In light mode the animals keep their real colours and cast a soft shadow on paper.
@@ -110,17 +110,17 @@ Click an animal in the bar at the top of the page, or press its key. `[` and `]`
 
 | Key | Animal | Scene | What a click does |
 | :-: | --- | --- | --- |
-| `1` | 🦋 Butterflies | Meadow | They scatter. They also flutter away from your cursor. |
+| `1` | 🦋 Butterflies | Meadow | Plants a few flowers. The nearest butterflies fly over and land on them for a while. They flutter away from your cursor. |
 | `2` | 🐟 Koi | Koi pond | Drops food pellets. Nearby koi rush over, distant ones drift in, and they gather to eat. |
-| `3` | 🪼 Jellyfish | Deep sea | They pulse and drift away from the spot. |
-| `4` | 🪰 Dragonflies | Reeds | They dart off. They hover, then dart, and avoid your cursor. |
-| `5` | 🐸 Frogs | Lily pond | They leap away. |
-| `6` | 🕊️ Cranes | Sky | The whole flock turns away from the side you clicked. |
-| `7` | 🦀 Crabs | Beach | Claws up, then a sideways scuttle. They also avoid your cursor. |
+| `3` | 🪼 Jellyfish | Deep sea | Sends a ring of light out from the spot; each jellyfish glows and pulses as it passes. |
+| `4` | 🪰 Dragonflies | Reeds | Calls the nearest dragonfly over: it hovers beside your cursor and follows it for a while. |
+| `5` | 🐸 Frogs | Lily pond | Releases a fly. The nearest frog turns, hops closer and catches it with its tongue. |
+| `6` | 🕊️ Cranes | Sky | The crane nearest the spot takes the lead and the rest of the flock forms a V behind it. |
+| `7` | 🦀 Crabs | Beach | Nearby crabs dig into the sand, eyes peeking out, then pop back up. They scuttle away from your cursor. |
 | `8` | ✨ Fireflies | Dusk | Every firefly flashes at once, then they drift out of step again. |
-| `9` | 🐠 Minnows | Stream | The school bursts apart, then gathers again. They avoid your cursor. |
-| `0` | 🐢 Sea turtles | Reef | They tuck their flippers in and glide away. |
-| `[` `]` | 🐦 Hummingbirds | Garden | They zip away. They hover, then dart, and avoid your cursor. |
+| `9` | 🐠 Minnows | Stream | The school swirls into a tight ball around the spot, then streams off. They avoid your cursor. |
+| `0` | 🐢 Sea turtles | Reef | The nearest turtle swims up towards you, growing as it rises, then dives back down. |
+| `[` `]` | 🐦 Hummingbirds | Garden | A hummingbird climbs above the spot and swoops down through it in a big U. They avoid your cursor. |
 
 You can also use the arrow keys, `Home` and `End` while the animal bar has focus. On a narrow window the bar shows coloured dots, with the name of the current animal.
 
@@ -161,8 +161,7 @@ Click **Tweaks** in the top-right corner to open the settings panel. Changes app
 | | Show shortcuts | Shows or hides the shortcuts under the search bar. |
 | | Shortcuts | **Most visited** uses Chrome's top sites. **My sites** uses your own list: type an address (and an optional name), press **Add**. Use ↑ ↓ to reorder and ✕ to remove. Up to 8 sites. If they don't all fit, scroll the row sideways. |
 | **New tab** | Random animal each new tab | Picks a different animal on every new tab, never the same twice in a row. Turn it off to go back to your own pick. |
-| **Interaction** | Tap reach | How far a click reaches (and how far koi notice food). |
-| | Startle strength | How strongly animals react to clicks. **Off** makes clicks do nothing. (Not shown for koi and fireflies, whose clicks feed or flash instead.) |
+| **Interaction** | Click reach | How far a click reaches: which crabs dig in, how far koi notice food, how wide the minnows' ball pulls. |
 | **Movement** | Density | How many animals are on screen. |
 | | Speed | How fast they move. |
 | | Direction | The main direction of travel (remembered per animal; the label names the animal). |
