@@ -39,7 +39,9 @@ Pixel and ASCII animals drift behind a frosted-glass search bar. Feed the koi, s
 - 🦋 **Seven animated scenes** — butterflies, koi, jellyfish, dragonflies, frogs, cranes and crabs, each with its own movement and personality.
 - 🖱️ **Interactive** — click empty space to feed the koi or startle the others. Some animals shy away from your cursor.
 - 🔍 **Glass search bar** — search with your default search engine or type a web address and press Enter.
-- ⭐ **Top sites** — your most visited sites appear as shortcuts under the search bar.
+- ⭐ **Shortcuts** — your most visited sites, or a list of up to 8 sites you pick yourself, appear under the search bar.
+- 🌗 **Light and dark** — follows your system appearance (macOS, Windows), or pick one. In light mode the animals turn to ink on paper.
+- 🔋 **Battery friendly** — caps the frame rate at 60 fps (laptop screens often refresh at 120 Hz), drops to 30 fps on battery, and pauses after a few idle minutes.
 - 👋 **Greeting and clock** — a time-of-day greeting with your name, plus date and time (12 h or 24 h).
 - 🎛️ **Tweaks panel** — adjust speed, density, direction, size, cell size, ASCII trails, foreground blur and more.
 - 🎲 **Random animal mode** — a different animal on every new tab, never the same one twice in a row.
@@ -139,7 +141,8 @@ Click **Tweaks** in the top-right corner to open the settings panel. Changes app
 | --- | --- | --- |
 | **You** | Your name | Adds your name to the greeting ("Good morning, Sam"). |
 | | 24-hour clock | Switches the clock between `1:40 PM` and `13:40`. |
-| | Show top sites | Shows or hides your most visited sites under the search bar. |
+| | Show shortcuts | Shows or hides the shortcuts under the search bar. |
+| | Shortcuts | **Most visited** uses Chrome's top sites. **My sites** uses your own list: type an address (and an optional name), press **Add**. Use ↑ to reorder and ✕ to remove. Up to 8 sites. |
 | **New tab** | Random animal each new tab | Picks a different animal on every new tab, never the same twice in a row. Turn it off to go back to your own pick. |
 | **Interaction** | Tap reach | How far a click reaches (and how far koi notice food). |
 | | Startle strength | How strongly animals react to clicks. |
@@ -148,11 +151,15 @@ Click **Tweaks** in the top-right corner to open the settings panel. Changes app
 | | Direction | The main direction of travel (remembered per animal). |
 | | Spread | How much individual animals stray from that direction (remembered per animal). |
 | | Sway | How much they wobble and drift as they go. |
-| **Look** | Size | How big the animals are. |
+| **Look** | Theme | **Auto** follows your system's light/dark appearance; **Dark** or **Light** fixes it. |
+| | Size | How big the animals are. |
 | | Depth | How much near and far animals differ in size and brightness. |
 | | Cell size | The size of each pixel / ASCII cell. |
 | | ASCII trails | Leaves fading ASCII characters behind moving animals. |
 | | Foreground blur | Adds large, out-of-focus animals in front for a depth-of-field effect. |
+| **Power** | Frame rate | Caps how often the scene is drawn: **30**, **60** (default) or **Max** (your screen's refresh rate, e.g. 120 Hz on a MacBook Pro). |
+| | Battery saver | When your laptop is unplugged, drops to 30 fps and turns off foreground blur. On by default. |
+| | Pause when idle | Freezes the animation after this many minutes without mouse or keyboard input (default 3). Move the mouse to wake it. |
 
 ## Permissions
 
@@ -234,7 +241,13 @@ That's a Chrome restriction: the address bar always gets focus first. Press `/` 
 <details>
 <summary><b>Animations feel slow or choppy</b></summary>
 
-Open **Tweaks** and lower *Density*, turn off *Foreground blur*, or raise *Cell size*. If your system has *Reduce motion* turned on, animals deliberately move slower.
+Open **Tweaks** and lower *Density*, turn off *Foreground blur*, or raise *Cell size*. Check *Frame rate* under **Power** too: at 30 fps, or on battery with *Battery saver* on, movement is less smooth by design. If your system has *Reduce motion* turned on, animals deliberately move slower.
+</details>
+
+<details>
+<summary><b>The animals stopped moving</b></summary>
+
+After a few minutes without input the scene pauses to save power ("Paused to save power" at the bottom). Move the mouse or press a key to wake it, or set *Pause when idle* to *never* in **Tweaks → Power**.
 </details>
 
 ## Contributing

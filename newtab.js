@@ -486,6 +486,12 @@ const DEFAULTS = {
   name: "",
   clock24: false,
   shortcuts: true,
+  sites: "top", // "top": most visited, "mine": the list below
+  mySites: [], // [{ url, title }]
+  theme: "auto", // "auto" follows the system appearance
+  fps: 60, // 0 = as fast as the display refreshes
+  batterySaver: true,
+  idle: 3, // minutes without input before the animation pauses; 0 = never
   density: 1,
   speed: 1,
   size: 1,
@@ -525,18 +531,30 @@ function sanitizeSettings(raw) {
   const s = structuredClone(DEFAULTS);
   if (!raw || typeof raw !== "object") return s;
   const ranges = Object.fromEntries(CONTROLS.filter((c) => c.type === "range").map((c) => [c.key, c]));
+  const choices = Object.fromEntries(CONTROLS.filter((c) => c.type === "choice").map((c) => [c.key, c.options.map((o) => o.value)]));
   const num = (v, c, fallback) => (typeof v === "number" && Number.isFinite(v) ? clamp(v, c.min, c.max) : fallback);
 
   for (const key of Object.keys(DEFAULTS)) {
     if (key === "tune" || !(key in raw)) continue;
     const v = raw[key];
     const def = DEFAULTS[key];
-    if (typeof def === "boolean") s[key] = typeof v === "boolean" ? v : def;
+    if (choices[key]) s[key] = choices[key].includes(v) ? v : def;
+    else if (typeof def === "boolean") s[key] = typeof v === "boolean" ? v : def;
     else if (typeof def === "number") s[key] = ranges[key] ? num(v, ranges[key], def) : typeof v === "number" && Number.isFinite(v) ? v : def;
     else if (typeof def === "string") s[key] = typeof v === "string" ? v : def;
   }
   s.name = s.name.slice(0, 40);
   if (!ANIMAL_BY_ID[s.animal]) s.animal = DEFAULTS.animal;
+
+  if (Array.isArray(raw.mySites)) {
+    for (const site of raw.mySites) {
+      if (s.mySites.length >= MAX_SITES) break;
+      if (!site || typeof site !== "object" || typeof site.url !== "string") continue;
+      const url = siteUrl(site.url);
+      if (!url) continue;
+      s.mySites.push({ url, title: typeof site.title === "string" ? site.title.trim().slice(0, 40) : "" });
+    }
+  }
 
   const tune = raw.tune && typeof raw.tune === "object" ? raw.tune : {};
   for (const A of ANIMALS) {
@@ -563,6 +581,100 @@ function saveSettings() {
 }
 
 /* =========================================================================
+   Theme
+   The scene is always worked out in dark colours. In light mode each colour
+   is mapped like ink on paper: its lightness is flipped (the dark background
+   becomes light, bright animals become deep colours) while its hue is kept.
+   Animals are drawn into a buffer first, so a finished frame is converted
+   in one pass; glyphs drawn on top convert their own colour.
+   ========================================================================= */
+
+const THEME_KEY = "asciiNewtab.theme";
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+let light = false;
+
+const BG = [13, 16, 22];
+const BG_MEAN = (BG[0] + BG[1] + BG[2]) / 3;
+const LIGHT_CHROMA = 1.25; // pale colours read weaker on white: add a little saturation
+
+// dark-theme lightness (channel mean) -> light-theme lightness. Anything as dark
+// as the background or darker just flips; brighter colours follow a curve that
+// gives midtones more ink, so far-off animals don't wash out to pastel.
+const LIGHT_LUT = new Float32Array(256);
+for (let m = 0; m < 256; m++) {
+  const x = (m - BG_MEAN) / (255 - BG_MEAN);
+  LIGHT_LUT[m] = x <= 0 ? 255 - m : (255 - BG_MEAN) * (1 - Math.pow(x, 0.65));
+}
+
+// writes the light-theme version of (r, g, b) into `lit`
+const lit = [0, 0, 0];
+function lighten(r, g, b) {
+  const m = (r + g + b) / 3;
+  const to = LIGHT_LUT[clamp(m, 0, 255) | 0];
+  lit[0] = clamp(to + (r - m) * LIGHT_CHROMA, 0, 255) | 0;
+  lit[1] = clamp(to + (g - m) * LIGHT_CHROMA, 0, 255) | 0;
+  lit[2] = clamp(to + (b - m) * LIGHT_CHROMA, 0, 255) | 0;
+  return lit;
+}
+
+function toLight(c) {
+  return [...lighten(c[0], c[1], c[2])];
+}
+
+// a CSS colour for the canvas, in the current theme
+function rgba(r, g, b, a) {
+  if (light) {
+    lighten(r, g, b);
+    r = lit[0];
+    g = lit[1];
+    b = lit[2];
+  }
+  return `rgba(${clamp(r, 0, 255) | 0},${clamp(g, 0, 255) | 0},${clamp(b, 0, 255) | 0},${a.toFixed(3)})`;
+}
+
+// converts a finished frame buffer (ABGR pixels) to the light theme in place
+function lightenBuffer(buf, transparent) {
+  for (let i = 0; i < buf.length; i++) {
+    const p = buf[i];
+    if (transparent && p >>> 24 === 0) continue;
+    lighten(p & 255, (p >>> 8) & 255, (p >>> 16) & 255);
+    buf[i] = (p & 0xff000000) | (lit[2] << 16) | (lit[1] << 8) | lit[0];
+  }
+}
+
+function resolveTheme(pref) {
+  if (pref === "light" || pref === "dark") return pref;
+  return darkQuery.matches ? "dark" : "light";
+}
+
+function setThemeAttr(theme) {
+  light = theme === "light";
+  document.documentElement.dataset.theme = theme;
+}
+
+// Settings load asynchronously, so start from the theme used last time to
+// avoid a dark flash on a light new tab (or the other way round).
+try {
+  setThemeAttr(resolveTheme(localStorage.getItem(THEME_KEY)));
+} catch {
+  setThemeAttr(resolveTheme("auto"));
+}
+
+function applyTheme() {
+  const wasLight = light;
+  setThemeAttr(resolveTheme(settings.theme));
+  try {
+    localStorage.setItem(THEME_KEY, settings.theme);
+  } catch {
+    /* best effort */
+  }
+  if (light !== wasLight && R.W) {
+    drawOverlay();
+    wake(); // repaint a paused frame
+  }
+}
+
+/* =========================================================================
    Renderer
    ========================================================================= */
 
@@ -571,9 +683,14 @@ const bokehCanvas = document.getElementById("bokeh");
 const ctx = world.getContext("2d", { alpha: false });
 const bctx = bokehCanvas.getContext("2d");
 
-const BG = [13, 16, 22];
 const BG_PACKED = (255 << 24) | (BG[2] << 16) | (BG[1] << 8) | BG[0];
-const GRID_LINE = "rgba(5, 6, 9, 0.94)";
+
+// an opaque canvas starts out black: paint the background until the first frame
+function clearWorld() {
+  ctx.fillStyle = rgba(BG[0], BG[1], BG[2], 1);
+  ctx.fillRect(0, 0, world.width, world.height);
+}
+clearWorld();
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -616,6 +733,7 @@ function resize() {
     c.width = R.W;
     c.height = R.H;
   }
+  clearWorld();
 
   R.lo.width = R.blo.width = R.cols;
   R.lo.height = R.blo.height = R.rows;
@@ -640,12 +758,12 @@ function drawOverlay() {
   o.height = R.H;
   const g = o.getContext("2d");
   g.clearRect(0, 0, R.W, R.H);
-  g.fillStyle = GRID_LINE;
+  g.fillStyle = rgba(5, 6, 9, 0.94);
   for (let i = 0; i <= R.cols; i++) g.fillRect(i * R.cell, 0, R.line, R.H);
   for (let j = 0; j <= R.rows; j++) g.fillRect(0, j * R.cell, R.W, R.line);
   const rg = g.createRadialGradient(R.W / 2, R.H * 0.45, Math.min(R.W, R.H) * 0.2, R.W / 2, R.H * 0.5, Math.hypot(R.W, R.H) * 0.62);
-  rg.addColorStop(0, "rgba(0,0,0,0)");
-  rg.addColorStop(1, "rgba(0,0,0,0.55)");
+  rg.addColorStop(0, rgba(0, 0, 0, 0));
+  rg.addColorStop(1, rgba(0, 0, 0, 0.55));
   g.fillStyle = rg;
   g.fillRect(0, 0, R.W, R.H);
 }
@@ -712,7 +830,7 @@ function syncPopulation(initial = false) {
   } else if (live.length > want) {
     live.slice(want).forEach((e) => (e.leaving = true));
   }
-  const bWant = settings.bokeh && !reducedMotion.matches ? 2 : 0;
+  const bWant = settings.bokeh && !reducedMotion.matches && !savingPower() ? 2 : 0;
   bokehs = bokehs.filter((b) => b.A === A || b.fade > 0);
   bokehs.forEach((b) => {
     if (b.A !== A) b.leaving = true;
@@ -966,7 +1084,9 @@ function rasterize(e, order, buf, transparentBg) {
   const ang = e.heading + (A.facing || 0);
   const cs = Math.cos(ang) / k;
   const sn = Math.sin(ang) / k;
-  const bright = e.bokeh ? 1 : lerp(0.38, 1, e.z);
+  // far animals sink into the background; on a light page that reads as
+  // washed out much sooner than on a dark one, so they sink less there
+  const bright = e.bokeh ? 1 : lerp(light ? 0.62 : 0.38, 1, e.z);
   const fade = e.fade;
   const tick = (simTime * 5) | 0;
   const cols = R.cols;
@@ -1062,6 +1182,7 @@ function render(dt) {
     emitTrails(sorted[n], dt);
   }
   drawFood(buf);
+  if (light) lightenBuffer(buf, false);
 
   R.loCtx.putImageData(R.img, 0, 0);
   ctx.imageSmoothingEnabled = false;
@@ -1087,7 +1208,7 @@ function render(dt) {
     if (nl <= 0.02 || occ[idx] >= 0) continue;
     const i = idx % R.cols;
     const j = (idx / R.cols) | 0;
-    ctx.fillStyle = `rgba(${R.tCol[idx * 3]},${R.tCol[idx * 3 + 1]},${R.tCol[idx * 3 + 2]},${(nl * 0.55).toFixed(3)})`;
+    ctx.fillStyle = rgba(R.tCol[idx * 3], R.tCol[idx * 3 + 1], R.tCol[idx * 3 + 2], nl * 0.55);
     ctx.fillText(trailChars[R.tChar[idx] % trailChars.length], i * R.cell + half, j * R.cell + half);
   }
 
@@ -1096,7 +1217,7 @@ function render(dt) {
     const j = glyphs[g + 1];
     const order = glyphs[g + 2];
     if (occ[j * R.cols + i] > order) continue;
-    ctx.fillStyle = `rgba(${glyphs[g + 3] | 0},${glyphs[g + 4] | 0},${glyphs[g + 5] | 0},${glyphs[g + 6].toFixed(3)})`;
+    ctx.fillStyle = rgba(glyphs[g + 3], glyphs[g + 4], glyphs[g + 5], glyphs[g + 6]);
     ctx.fillText(glyphs[g + 7], i * R.cell + half, j * R.cell + half);
   }
 
@@ -1107,6 +1228,7 @@ function render(dt) {
   if (bokehs.length) {
     R.bbuf.fill(0);
     for (const b of bokehs) rasterize(b, 0, R.bbuf, true);
+    if (light) lightenBuffer(R.bbuf, true);
     R.bloCtx.putImageData(R.bimg, 0, 0);
     bctx.imageSmoothingEnabled = false;
     bctx.drawImage(R.blo, 0, 0, R.cols * R.cell, R.rows * R.cell);
@@ -1144,7 +1266,7 @@ function drawRipples(half) {
     const cj = rp.y / R.cell;
     const n = Math.max(8, Math.ceil(TAU * radius * 1.15));
     const seen = new Set();
-    ctx.fillStyle = `rgba(${rp.color[0] | 0},${rp.color[1] | 0},${rp.color[2] | 0},${alpha.toFixed(3)})`;
+    ctx.fillStyle = rgba(rp.color[0], rp.color[1], rp.color[2], alpha);
     for (let q = 0; q < n; q++) {
       const a = (q / n) * TAU;
       const i = Math.floor(ci + Math.cos(a) * radius);
@@ -1163,11 +1285,71 @@ function drawRipples(half) {
 let last = 0;
 let frameCost = 0;
 let throttled = false;
+
+/* ---------- power: frame-rate cap, battery saver, idle pause ---------- */
+
+// Laptop screens often refresh at 120 Hz, which would draw a calm background
+// twice as often as needed. The frame rate is capped (60 fps by default), drops
+// to 30 fps on battery, and the loop stops entirely after a few idle minutes.
+let onBattery = false;
+let paused = false;
+let rafId = 0;
+let lastActivity = performance.now();
+
+function savingPower() {
+  return settings.batterySaver && onBattery;
+}
+
+function fpsCap() {
+  let cap = settings.fps || Infinity;
+  if (throttled || savingPower()) cap = Math.min(cap, 30);
+  return cap;
+}
+
+function watchBattery() {
+  if (!navigator.getBattery) return;
+  navigator
+    .getBattery()
+    .then((battery) => {
+      const update = () => {
+        const was = onBattery;
+        onBattery = !battery.charging;
+        if (was !== onBattery) syncPopulation(); // foreground blur is skipped on battery
+      };
+      update();
+      battery.addEventListener("chargingchange", update);
+    })
+    .catch(() => {
+      /* no battery info: treat as plugged in */
+    });
+}
+
+function pause() {
+  if (paused) return;
+  paused = true;
+  cancelAnimationFrame(rafId);
+  showHint("Paused to save power · move to wake", 0);
+}
+
+function wake() {
+  lastActivity = performance.now();
+  if (!paused) return;
+  paused = false;
+  last = 0;
+  hideHint();
+  rafId = requestAnimationFrame(frame);
+}
+
 function frame(now) {
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
   // a zero-sized window (still loading, minimised) has nothing to draw into
   if (!R.W || !R.H) return;
-  if (throttled && last && now - last < 31) return;
+  if (settings.idle > 0 && now - lastActivity > settings.idle * 60000) {
+    pause();
+    return;
+  }
+  // 2 ms of slack so a 60 fps cap on a 60 Hz screen never skips a frame
+  if (last && now - last < 1000 / fpsCap() - 2) return;
   const dt = last ? clamp((now - last) / 1000, 0, 0.05) : 0.016;
   last = now;
   const t0 = performance.now();
@@ -1220,6 +1402,31 @@ const FILE_LIKE_TLDS = new Set([
   "ppt", "pptx", "png", "jpg", "jpeg", "gif", "svg", "webp", "mp3", "mp4", "mov", "wav", "zip", "tar", "gz",
 ]);
 
+// "github.com" -> "https://github.com", "localhost:3000" -> "http://localhost:3000"
+function withScheme(text) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text;
+  const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3})/i.test(text);
+  return `${local ? "http" : "https"}://${text}`;
+}
+
+const MAX_SITES = 8;
+
+// a web address typed for "My sites", or null if it isn't one
+function siteUrl(text) {
+  text = String(text).trim();
+  if (!text || text.length > 500 || /\s/.test(text)) return null;
+  let u;
+  try {
+    u = new URL(withScheme(text));
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  // "github" alone is a typo, not a site; "localhost" and IPv6 hosts are fine
+  if (!/[.:]/.test(u.hostname) && u.hostname !== "localhost") return null;
+  return u.href;
+}
+
 function setupComposer() {
   const form = $("composer");
   const input = $("query");
@@ -1232,8 +1439,7 @@ function setupComposer() {
     const text = input.value.trim();
     if (!text) return;
     if (looksLikeUrl(text)) {
-      const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3})/i.test(text);
-      window.location.href = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `${local ? "http" : "https"}://${text}`;
+      window.location.href = withScheme(text);
     } else if (typeof chrome !== "undefined" && chrome.search && chrome.search.query) {
       chrome.search.query({ text, disposition: "CURRENT_TAB" });
     } else {
@@ -1252,42 +1458,76 @@ function faviconUrl(pageUrl) {
   return "";
 }
 
-function shortTitle(site) {
-  let host = "";
+function hostOf(url) {
   try {
-    host = new URL(site.url).hostname.replace(/^www\./, "");
+    return new URL(url).hostname.replace(/^www\./, "");
   } catch {
-    host = site.url;
+    return url;
   }
+}
+
+// page titles from history can be long; a name you typed yourself is kept
+function shortTitle(site, own = false) {
+  const host = hostOf(site.url);
   const title = (site.title || "").trim();
-  if (!title || title.length > 22) return host;
+  if (!title || (!own && title.length > 22)) return host;
   return title;
+}
+
+// the site's favicon, or its first letter when there is none (plain web page)
+function siteIcon(url) {
+  const icon = faviconUrl(url);
+  if (icon) {
+    const img = document.createElement("img");
+    img.src = icon;
+    img.alt = "";
+    return img;
+  }
+  const letter = document.createElement("i");
+  letter.className = "letter";
+  letter.textContent = hostOf(url).charAt(0).toUpperCase();
+  letter.setAttribute("aria-hidden", "true");
+  return letter;
+}
+
+function fillShortcuts(sites, own) {
+  const nav = $("shortcuts");
+  nav.replaceChildren();
+  for (const site of sites) {
+    const a = document.createElement("a");
+    a.className = "shortcut";
+    a.href = site.url;
+    a.title = site.title || site.url;
+    const span = document.createElement("span");
+    span.textContent = shortTitle(site, own);
+    a.append(siteIcon(site.url), span);
+    nav.append(a);
+  }
+  if (own && !sites.length) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "shortcut add";
+    add.textContent = "+ Add your sites";
+    add.addEventListener("click", () => openTweaks("tw-site-url"));
+    nav.append(add);
+  }
 }
 
 function renderShortcuts() {
   const nav = $("shortcuts");
   nav.hidden = !settings.shortcuts;
   if (!settings.shortcuts) return;
-  if (typeof chrome === "undefined" || !chrome.topSites) return;
-  chrome.topSites.get((sites) => {
+  if (settings.sites === "mine") {
+    fillShortcuts(settings.mySites, true);
+    return;
+  }
+  if (typeof chrome === "undefined" || !chrome.topSites) {
     nav.replaceChildren();
-    for (const site of (sites || []).slice(0, 6)) {
-      const a = document.createElement("a");
-      a.className = "shortcut";
-      a.href = site.url;
-      a.title = site.title || site.url;
-      const icon = faviconUrl(site.url);
-      if (icon) {
-        const img = document.createElement("img");
-        img.src = icon;
-        img.alt = "";
-        a.append(img);
-      }
-      const span = document.createElement("span");
-      span.textContent = shortTitle(site);
-      a.append(span);
-      nav.append(a);
-    }
+    return;
+  }
+  chrome.topSites.get((sites) => {
+    // the source may have changed while Chrome was answering
+    if (settings.shortcuts && settings.sites === "top") fillShortcuts((sites || []).slice(0, 6), false);
   });
 }
 
@@ -1307,6 +1547,7 @@ function setupPicker() {
     const dot = document.createElement("span");
     dot.className = "dot";
     dot.style.setProperty("--swatch", `rgb(${A.swatch.join(",")})`);
+    dot.style.setProperty("--swatch-light", `rgb(${toLight(A.swatch).join(",")})`);
     dot.setAttribute("aria-hidden", "true");
     const label = document.createElement("span");
     label.textContent = A.label;
@@ -1363,7 +1604,18 @@ const CONTROLS = [
   { section: "You" },
   { key: "name", label: "Your name", type: "text", placeholder: "Shown in the greeting" },
   { key: "clock24", label: "24-hour clock", type: "switch" },
-  { key: "shortcuts", label: "Show top sites", type: "switch" },
+  { key: "shortcuts", label: "Show shortcuts", type: "switch" },
+  {
+    key: "sites",
+    label: "Shortcuts",
+    type: "choice",
+    options: [
+      { value: "top", label: "Most visited" },
+      { value: "mine", label: "My sites" },
+    ],
+    when: () => settings.shortcuts,
+  },
+  { key: "mySites", type: "sites", when: () => settings.shortcuts && settings.sites === "mine" },
   { section: "New tab" },
   { key: "random", label: "Random animal each new tab", type: "switch" },
   { section: "Interaction" },
@@ -1376,11 +1628,34 @@ const CONTROLS = [
   { key: "spread", label: "Spread", type: "range", min: 0, max: 1, step: 0.01, tune: true, fmt: (v) => v.toFixed(2) },
   { key: "sway", label: "Sway", type: "range", min: 0, max: 1, step: 0.01, fmt: (v) => v.toFixed(2) },
   { section: "Look" },
+  {
+    key: "theme",
+    label: "Theme",
+    type: "choice",
+    options: [
+      { value: "auto", label: "Auto" },
+      { value: "dark", label: "Dark" },
+      { value: "light", label: "Light" },
+    ],
+  },
   { key: "size", label: "Size", type: "range", min: 0.5, max: 2.2, step: 0.05, fmt: (v) => v.toFixed(2) },
   { key: "depth", label: "Depth", type: "range", min: 0, max: 1, step: 0.01, fmt: (v) => v.toFixed(2) },
   { key: "cell", label: "Cell size", type: "range", min: 6, max: 16, step: 1, fmt: (v) => `${v | 0}px` },
   { key: "trails", label: "ASCII trails", type: "switch" },
   { key: "bokeh", label: "Foreground blur", type: "switch" },
+  { section: "Power" },
+  {
+    key: "fps",
+    label: "Frame rate",
+    type: "choice",
+    options: [
+      { value: 30, label: "30" },
+      { value: 60, label: "60" },
+      { value: 0, label: "Max" },
+    ],
+  },
+  { key: "batterySaver", label: "Battery saver", type: "switch", note: "On battery: 30 fps and no foreground blur." },
+  { key: "idle", label: "Pause when idle", type: "range", min: 0, max: 10, step: 1, fmt: (v) => (v ? `after ${v | 0} min` : "never") },
 ];
 
 const controlEls = {};
@@ -1394,16 +1669,22 @@ function setValue(c, v) {
   else settings[c.key] = v;
   saveSettings();
   onSettingChanged(c.key);
+  syncVisibility();
 }
 
 function onSettingChanged(key) {
-  if (key === "density" || key === "bokeh") syncPopulation();
+  if (key === "density" || key === "bokeh" || key === "batterySaver") syncPopulation();
   if (key === "cell") {
     resize();
   }
   if (key === "name" || key === "clock24") updateClock();
-  if (key === "shortcuts") renderShortcuts();
+  if (key === "shortcuts" || key === "sites" || key === "mySites") renderShortcuts();
+  if (key === "theme") applyTheme();
+  if (key === "idle") wake(); // restart the idle countdown
 }
+
+// set by buildTweaks: opens the panel and optionally focuses a field in it
+let openTweaks = () => {};
 
 function buildTweaks() {
   const body = $("tweaksBody");
@@ -1416,14 +1697,43 @@ function buildTweaks() {
       continue;
     }
     const row = document.createElement("div");
-    row.className = "control" + (c.type === "switch" ? " switch" : "");
+    row.className = `control ${c.type}`;
     const id = `tw-${c.key}`;
+
+    if (c.type === "sites") {
+      controlEls[c.key] = { c, row, ...buildSiteEditor(row) };
+      body.append(row);
+      continue;
+    }
+
     const label = document.createElement("label");
-    label.htmlFor = id;
+    if (c.type !== "choice") label.htmlFor = id; // a group isn't labelable; it uses aria-labelledby
+    label.id = `${id}-label`;
     label.textContent = c.label;
     row.append(label);
 
-    if (c.type === "range") {
+    if (c.type === "choice") {
+      const group = document.createElement("div");
+      group.className = "segmented";
+      group.id = id;
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-labelledby", label.id);
+      const buttons = c.options.map((opt) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = opt.label;
+        b.addEventListener("click", () => {
+          setValue(c, opt.value);
+          paintChoice(c);
+        });
+        group.append(b);
+        return b;
+      });
+      // a label can't point at a group, so clicking it focuses the chosen option
+      label.addEventListener("click", () => buttons[c.options.findIndex((o) => o.value === getValue(c))]?.focus());
+      row.append(group);
+      controlEls[c.key] = { c, row, input: group, buttons };
+    } else if (c.type === "range") {
       const o = document.createElement("output");
       o.htmlFor = id;
       const input = document.createElement("input");
@@ -1438,7 +1748,7 @@ function buildTweaks() {
         paintRange(c);
       });
       row.append(o, input);
-      controlEls[c.key] = { c, input, o };
+      controlEls[c.key] = { c, row, input, o };
     } else if (c.type === "switch") {
       const b = document.createElement("button");
       b.type = "button";
@@ -1450,7 +1760,7 @@ function buildTweaks() {
         paintSwitch(c);
       });
       row.append(b);
-      controlEls[c.key] = { c, input: b };
+      controlEls[c.key] = { c, row, input: b };
     } else {
       const input = document.createElement("input");
       input.type = "text";
@@ -1460,7 +1770,13 @@ function buildTweaks() {
       input.spellcheck = false;
       input.addEventListener("input", () => setValue(c, input.value));
       row.append(input);
-      controlEls[c.key] = { c, input };
+      controlEls[c.key] = { c, row, input };
+    }
+    if (c.note) {
+      const note = document.createElement("p");
+      note.className = "control-note";
+      note.textContent = c.note;
+      row.append(note);
     }
     body.append(row);
   }
@@ -1472,6 +1788,14 @@ function buildTweaks() {
     toggle.setAttribute("aria-expanded", String(open));
     if (open) syncTweaks();
   };
+  openTweaks = (focusId) => {
+    setOpen(true);
+    const el = focusId && document.getElementById(focusId);
+    if (el) {
+      el.scrollIntoView({ block: "nearest" });
+      el.focus();
+    }
+  };
   toggle.addEventListener("click", () => setOpen(panel.hidden));
   $("tweaksClose").addEventListener("click", (ev) => {
     setOpen(false);
@@ -1479,14 +1803,17 @@ function buildTweaks() {
     if (ev.detail === 0) toggle.focus();
   });
   $("tweaksReset").addEventListener("click", () => {
-    const keep = { name: settings.name, animal: settings.animal, random: settings.random };
+    // your name, picks and site list are content, not tweaks: keep them
+    const keep = { name: settings.name, animal: settings.animal, random: settings.random, sites: settings.sites, mySites: settings.mySites };
     settings = { ...structuredClone(DEFAULTS), ...keep };
     saveSettings();
+    applyTheme();
     resize();
     syncPopulation();
     updateClock();
     renderShortcuts();
     syncTweaks();
+    wake();
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !panel.hidden) setOpen(false);
@@ -1505,12 +1832,137 @@ function paintSwitch(c) {
   controlEls[c.key].input.setAttribute("aria-checked", String(!!getValue(c)));
 }
 
+function paintChoice(c) {
+  const v = getValue(c);
+  controlEls[c.key].buttons.forEach((b, n) => b.setAttribute("aria-pressed", String(c.options[n].value === v)));
+}
+
+// rows that only make sense with another setting on (e.g. the site list)
+function syncVisibility() {
+  for (const key in controlEls) {
+    const { c, row } = controlEls[key];
+    if (c.when) row.hidden = !c.when();
+  }
+}
+
 function syncTweaks() {
   for (const key in controlEls) {
     const { c, input } = controlEls[key];
     if (c.type === "range") paintRange(c);
     else if (c.type === "switch") paintSwitch(c);
+    else if (c.type === "choice") paintChoice(c);
+    else if (c.type === "sites") paintSites();
     else if (document.activeElement !== input) input.value = getValue(c);
+  }
+  syncVisibility();
+}
+
+/* ---------- "My sites" editor ---------- */
+
+function buildSiteEditor(row) {
+  const list = document.createElement("ul");
+  list.className = "site-list";
+  list.setAttribute("aria-label", "My sites");
+
+  const form = document.createElement("form");
+  form.className = "site-add";
+  form.autocomplete = "off";
+  const url = document.createElement("input");
+  url.type = "text";
+  url.id = "tw-site-url";
+  url.placeholder = "Address, e.g. github.com";
+  url.setAttribute("aria-label", "Site address");
+  url.spellcheck = false;
+  const name = document.createElement("input");
+  name.type = "text";
+  name.placeholder = "Name (optional)";
+  name.setAttribute("aria-label", "Site name");
+  name.maxLength = 40;
+  name.spellcheck = false;
+  const add = document.createElement("button");
+  add.type = "submit";
+  add.className = "pill";
+  add.textContent = "Add";
+  const msg = document.createElement("p");
+  msg.className = "control-note";
+  msg.setAttribute("aria-live", "polite");
+  form.append(url, name, add);
+
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (settings.mySites.length >= MAX_SITES) {
+      msg.textContent = `You can keep up to ${MAX_SITES} sites. Remove one first.`;
+      return;
+    }
+    const href = siteUrl(url.value);
+    if (!href) {
+      msg.textContent = url.value.trim() ? "That doesn't look like a web address." : "Type an address first.";
+      url.focus();
+      return;
+    }
+    settings.mySites = [...settings.mySites, { url: href, title: name.value.trim().slice(0, 40) }];
+    url.value = name.value = "";
+    msg.textContent = "";
+    url.focus();
+    commitSites();
+  });
+  url.addEventListener("input", () => (msg.textContent = ""));
+
+  row.append(list, form, msg);
+  return { list, msg };
+}
+
+function commitSites() {
+  saveSettings();
+  renderShortcuts();
+  paintSites();
+}
+
+function moveSite(from, to) {
+  const sites = [...settings.mySites];
+  const [site] = sites.splice(from, 1);
+  sites.splice(to, 0, site);
+  settings.mySites = sites;
+  commitSites();
+}
+
+function paintSites() {
+  const { list } = controlEls.mySites;
+  const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+  list.replaceChildren();
+  settings.mySites.forEach((site, n) => {
+    const li = document.createElement("li");
+    const title = document.createElement("span");
+    title.className = "site-title";
+    title.textContent = shortTitle(site, true);
+    title.title = site.url;
+    const tool = (label, text, key, onClick, disabled = false) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "pill icon";
+      b.textContent = text;
+      b.setAttribute("aria-label", `${label} ${shortTitle(site, true)}`);
+      b.dataset.focusKey = `${key}-${n}`;
+      b.disabled = disabled;
+      b.addEventListener("click", onClick);
+      return b;
+    };
+    li.append(
+      siteIcon(site.url),
+      title,
+      tool("Move up", "↑", "up", () => moveSite(n, n - 1), n === 0),
+      tool("Remove", "✕", "remove", () => {
+        settings.mySites = settings.mySites.filter((_, i) => i !== n);
+        commitSites();
+      }),
+    );
+    list.append(li);
+  });
+  list.hidden = !settings.mySites.length;
+  // keep keyboard focus on the same button after the list is redrawn
+  if (focused) {
+    const again = list.querySelector(`[data-focus-key="${focused}"]:not(:disabled)`) || $("tw-site-url");
+    again.focus();
   }
 }
 
@@ -1541,13 +1993,14 @@ function chooseAnimalForThisTab() {
 }
 
 let hintTimer = 0;
-function showHint() {
+// ms = 0 keeps the hint up until hideHint()
+function showHint(text = ANIMAL_BY_ID[current].hint || "", ms = 3800) {
   const el = $("hint");
   if (!el) return;
-  el.textContent = ANIMAL_BY_ID[current].hint || "";
+  el.textContent = text;
   el.classList.add("show");
   clearTimeout(hintTimer);
-  hintTimer = setTimeout(hideHint, 3800);
+  if (ms) hintTimer = setTimeout(hideHint, ms);
 }
 
 function hideHint() {
@@ -1561,6 +2014,11 @@ function isTyping(el) {
 
 async function boot() {
   await loadSettings();
+  applyTheme();
+  darkQuery.addEventListener("change", () => {
+    if (settings.theme === "auto") applyTheme();
+  });
+  watchBattery();
   try {
     await Promise.all([document.fonts.load('600 12px "Geist Mono"'), document.fonts.load('450 16px "Geist"')]);
   } catch {
@@ -1590,11 +2048,18 @@ async function boot() {
     clockTimer = setInterval(updateClock, 1000);
     renderShortcuts();
     last = 0;
+    wake(); // coming back to the tab counts as activity
   });
+
+  // any input restarts the idle countdown and wakes a paused scene
+  for (const type of ["pointermove", "pointerdown", "keydown", "wheel", "focus"]) {
+    window.addEventListener(type, wake, { passive: true });
+  }
 
   window.addEventListener("resize", () => {
     resize();
     syncPopulation();
+    wake(); // resizing clears the canvas, so a paused scene must redraw
   });
 
   // taps on empty space feed or startle the animals
@@ -1636,6 +2101,7 @@ async function boot() {
       const prevAnimal = settings.animal;
       const prevCell = settings.cell;
       settings = sanitizeSettings(next);
+      applyTheme();
       if (settings.cell !== prevCell) resize();
       if (!settings.random && settings.animal !== prevAnimal) showAnimal(settings.animal);
       syncPopulation();
@@ -1645,7 +2111,7 @@ async function boot() {
     });
   }
 
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 }
 
 boot();
