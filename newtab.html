@@ -39,6 +39,13 @@
         <span class="thumb" aria-hidden="true"></span>
       </div>
       <div class="top-tools">
+        <button type="button" class="tool-button glass icon-only" id="notesToggle" aria-label="Field notes" aria-keyshortcuts="J" data-tip="Field notes (J)" hidden>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 3.5h10a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7z" />
+            <path d="M7 3.5v17M4.5 8H7M4.5 12H7M4.5 16H7M11 8.5h4.5M11 12.5h4.5" />
+          </svg>
+          <span class="dot" aria-hidden="true"></span>
+        </button>
         <button type="button" class="tool-button glass icon-only" id="helpToggle" aria-label="Keyboard shortcuts and tips" aria-keyshortcuts="?" data-tip="Shortcuts and tips (?)">
           <span aria-hidden="true">?</span>
         </button>
@@ -136,7 +143,9 @@
           <dt><kbd>[</kbd> <kbd>]</kbd> or <kbd>←</kbd> <kbd>→</kbd></dt>
           <dd>Previous / next animal, through all of them</dd>
           <dt><kbd>Space</kbd></dt>
-          <dd>Play with the animals, like a click</dd>
+          <dd>Play with the animals, like a click; keep it down to press and hold</dd>
+          <dt><kbd>Enter</kbd></dt>
+          <dd>Click the animal nearest the pointer</dd>
           <dt><kbd>/</kbd></dt>
           <dd>Jump to the search box</dd>
           <dt><kbd id="helpMod">⌘</kbd> <kbd>Enter</kbd></dt>
@@ -145,24 +154,49 @@
           <dd>Pause or resume the animation</dd>
           <dt><kbd>T</kbd></dt>
           <dd>Open or close Tweaks</dd>
+          <dt><kbd>J</kbd></dt>
+          <dd>Open your field notes</dd>
           <dt><kbd>?</kbd></dt>
           <dd>Show this help</dd>
           <dt><kbd>Esc</kbd></dt>
           <dd>Close panels, clear the search box</dd>
         </dl>
-        <h3>Mouse</h3>
+        <h3>Mouse · <span id="helpAnimal"></span></h3>
         <dl class="keys">
-          <dt>Click (<span id="helpAnimal"></span>)</dt>
+          <dt>Click</dt>
           <dd id="helpTap"></dd>
+          <dt>Click an animal</dt>
+          <dd id="helpPoke"></dd>
+          <dt>Drag</dt>
+          <dd id="helpDrag"></dd>
+          <dt>Press and hold</dt>
+          <dd id="helpHold"></dd>
           <dt>Move the pointer</dt>
           <dd id="helpShy"></dd>
         </dl>
         <details class="help-all">
-          <summary>What a click does for every animal</summary>
+          <summary>What every animal does</summary>
           <dl class="keys" id="helpAll"></dl>
         </details>
         <div class="help-actions">
           <button type="button" class="pill" id="helpTweaks">Open Tweaks</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="help-dialog" id="notes" aria-labelledby="notesTitle">
+      <div class="help glass notes">
+        <div class="help-head">
+          <h2 id="notesTitle">Field notes <span class="notes-count" id="notesCount"></span></h2>
+          <button type="button" class="pill icon" id="notesClose" aria-label="Close">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="notes-bar" aria-hidden="true"><span id="notesBar"></span></div>
+        <p class="notes-lead">What you have tried and found so far. Click, drag and hold in every scene, and keep an eye out for visitors and rare animals.</p>
+        <div id="notesBody"></div>
+        <div class="help-actions">
+          <button type="button" class="pill" id="notesClear">Clear notes</button>
         </div>
       </div>
     </dialog>

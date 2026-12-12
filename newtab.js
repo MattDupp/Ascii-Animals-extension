@@ -127,7 +127,8 @@ const JF_CORE = [200, 250, 255];
 // shared state set by the simulation (read by some animals)
 const mood = { night: 0, dawn: 0, dusk: 0 }; // 0..1 time-of-day weights
 const flock = { v: null }; // cranes: the V formation a click sets up
-const school = { ball: null }; // minnows: the bait ball a click sets up
+const school = { ball: null, lure: null }; // minnows: the bait ball a click sets up, the route a drag draws
+const weather = { rain: 0 }; // 0..1 while a shower passes (frogs like it)
 
 /* =========================================================================
    Animals
@@ -182,6 +183,14 @@ const ANIMALS = [
     scene: "meadow",
     hint: "Click to plant flowers for the butterflies",
     tapHelp: "Plants a few flowers. The nearest butterflies fly over and land on them for a while. They shy away from the pointer.",
+    help: {
+      poke: "It lands on your pointer and rides along for a while.",
+      drag: "A gust of wind: butterflies near the stroke are swept along it.",
+      hold: "Grows one big flower, bigger the longer you hold, with room for three butterflies.",
+    },
+    ask: { poke: "Try clicking a butterfly", drag: "Try dragging across the meadow", hold: "Try pressing and holding to grow a big flower" },
+    goal: { name: "Full bloom", text: "Have five butterflies perched at once." },
+    rare: { name: "Blue morpho", big: 1.35, pal: { wing: [30, 190, 255], inner: [110, 232, 255], edge: [14, 22, 60] } },
     onTap(x, y, A) {
       const s = R.cell * settings.size;
       const free = livingOf(A).filter((e) => !e.perch);
@@ -204,6 +213,37 @@ const ANIMALS = [
         }
       }
       addRipple(x, y, { dur: 0.7, maxR: 3, chars: "*", color: [250, 220, 120], alpha: 0.7 });
+      stat("flowers", 3);
+    },
+    onPoke(e, x, y) {
+      unperch(e);
+      e.push = null;
+      e.ride = { until: simTime + 7, u: 2.4, ang: -Math.PI / 2 + rand(-0.5, 0.5) };
+      sparks(x, y, 6, "·'", [250, 220, 120], 4, 0.6);
+    },
+    onDrag(g, x, y, A) {
+      const reach = tapReach() * 0.6;
+      for (const e of livingOf(A)) {
+        if (e.ride || Math.hypot(e.x - x, e.y - y) > reach) continue;
+        unperch(e);
+        e.push = { dx: g.dx, dy: g.dy, until: simTime + 1.3, power: 2.4 };
+      }
+      // streaks of air, and a petal or two carried along
+      addMark(x + rand(-2, 2) * R.cell, y + rand(-2, 2) * R.cell, pick("~-"), [190, 210, 235], 0.7, 0.55, g.dx * 14, g.dy * 14);
+      if (Math.random() < 0.4) addMark(x, y, pick("'`,"), pick(FLOWER_COLS), 1.2, 0.8, g.dx * 9 + rand(-2, 2), g.dy * 9 + rand(-2, 2));
+    },
+    onRelease(x, y, power, A) {
+      const f = addFlower(x, y, 1.3 + 0.9 * power);
+      // three seats around the top of the bloom
+      const seat = 3.4 * Math.max(0.7, settings.size) * f.size * 0.55 * R.cell;
+      const free = nearest(A, x, y, 3, (e) => !e.perch && !e.ride);
+      free.forEach((e, n) => {
+        const a = -Math.PI / 2 + (n - (free.length - 1) / 2) * 1.5;
+        e.push = null;
+        e.perch = { f, state: "fly", t0: simTime, ang: a, ox: Math.cos(a) * seat, oy: Math.sin(a) * seat };
+      });
+      addRipple(x, y, { dur: 0.9, maxR: 3 + 3 * power, chars: "*'", color: [250, 220, 120], alpha: 0.8 });
+      stat("flowers", 1);
     },
     behave(e, t, dt, k) {
       const p = e.perch;
@@ -215,24 +255,28 @@ const ANIMALS = [
         if (f.seat === e) f.seat = null;
         return null;
       }
+      // its own seat on a big bloom, the middle of a small one
+      const fx = f.x + (p.ox || 0);
+      const fy = f.y + (p.oy || 0);
       if (p.state === "fly") {
-        const dx = f.x - e.x;
-        const dy = f.y - e.y;
+        const dx = fx - e.x;
+        const dy = fy - e.y;
         const d = Math.hypot(dx, dy) || 1;
         // about a second and a half to cross most distances
         if (d > 3 * R.cell) return { dx: dx / d, dy: dy / d, boost: boostFor(e, k, clamp(d / R.cell / 1.5, 4, 16) / 0.85), turnMul: 4 };
         Object.assign(p, { state: "sit", st: t, sx: e.x, sy: e.y, until: t + rand(3, 6) });
+        if (!e.guest && livingOf(e.A).filter((o) => o.perch && o.perch.state === "sit").length >= quorum(e.A, 5)) note("butterflies.goal", true);
       }
       if (t > p.until) {
         e.perch = null;
-        f.seat = null;
+        if (f.seat === e) f.seat = null;
         return null;
       }
       // settle onto the flower, then sit with the wings slowly opening and closing
       // the thorax over the middle of the flower
       const m = smoothstep(0, 0.6, t - p.st);
-      e.x = lerp(p.sx, f.x - Math.cos(e.heading) * 2.4 * k * R.cell, m);
-      e.y = lerp(p.sy, f.y - Math.sin(e.heading) * 2.4 * k * R.cell, m);
+      e.x = lerp(p.sx, fx - Math.cos(e.heading) * 2.4 * k * R.cell, m);
+      e.y = lerp(p.sy, fy - Math.sin(e.heading) * 2.4 * k * R.cell, m);
       e.heading += angleDiff(p.ang, e.heading) * Math.min(1, dt * 4);
       e.angVel = 0;
       return "placed";
@@ -251,8 +295,8 @@ const ANIMALS = [
       e.f = 0.14 + 0.86 * Math.pow(c, 0.75);
       // each downstroke gives a little lurch forward
       e.speedMod = 0.6 + 0.8 * Math.max(0, Math.sin(e.phase));
-      // sitting on a flower: wings held up (closed, seen from above), opened now and then
-      if (e.perch && e.perch.state === "sit") {
+      // sitting on a flower or on the pointer: wings held up (closed, seen from above), opened now and then
+      if ((e.perch && e.perch.state === "sit") || e.ride) {
         e.phaseMod = 0.3;
         e.f = 0.1 + 0.9 * Math.pow(c, 9);
       }
@@ -305,6 +349,14 @@ const ANIMALS = [
     scene: "pond",
     hint: "Click the water to feed the koi",
     tapHelp: "Drops food pellets. Nearby koi rush over to eat them.",
+    help: {
+      poke: "It startles with a splash and darts off; the koi around it scatter.",
+      drag: "Sprinkles a line of pellets along the stroke; the koi eat their way along it.",
+      hold: "The water swells; let go and up to three koi leap out and splash down.",
+    },
+    ask: { poke: "Try clicking a koi", drag: "Try dragging to sprinkle a line of food", hold: "Try pressing and holding on the water" },
+    goal: { name: "Feeding frenzy", text: "Get six koi feeding at one spot." },
+    rare: { name: "Golden koi", pal: { base: [250, 204, 60], patch: [255, 234, 136], thr: 0.6 } },
     onTap(x, y) {
       const n = 6 + ((Math.random() * 4) | 0);
       for (let i = 0; i < n; i++) {
@@ -316,6 +368,33 @@ const ANIMALS = [
       while (foods.length > 80) foods.shift();
       addRipple(x, y, { dur: 1.4, maxR: 8, chars: "~", color: [170, 205, 235] });
       addRipple(x, y, { dur: 0.5, maxR: 2.5, chars: "°", color: [220, 235, 250] }); // the splash
+    },
+    onPoke(e, x, y, A) {
+      addRipple(e.x, e.y, { dur: 0.9, maxR: 6, chars: "o°", color: [220, 235, 250] });
+      sparks(e.x, e.y, 8, "°.", [200, 225, 245], 6, 0.6);
+      // it shoots forward; the others get out of the way of the splash
+      e.scare = { x: e.x - Math.cos(e.heading) * 6 * R.cell, y: e.y - Math.sin(e.heading) * 6 * R.cell, until: simTime + 1.5, power: 2.6 };
+      for (const o of livingOf(A)) {
+        if (o !== e && Math.hypot(o.x - e.x, o.y - e.y) < tapReach()) o.scare = { x, y, until: simTime + rand(0.7, 1.1), power: 1.4 };
+      }
+    },
+    onDrag(g, x, y) {
+      if (g.path.length % 2) return;
+      foods.push({ x: x + rand(-0.6, 0.6) * R.cell, y: y + rand(-0.6, 0.6) * R.cell, vx: rand(-0.3, 0.3) * R.cell, vy: rand(-0.3, 0.3) * R.cell, age: 0, life: rand(14, 18), tint: rand(0.85, 1.12) });
+      while (foods.length > 80) foods.shift();
+      if (g.path.length % 8 === 0) addRipple(x, y, { dur: 0.6, maxR: 2, chars: "°", color: [220, 235, 250], alpha: 0.6 });
+    },
+    onHold(x, y, power) {
+      // the water swells where you press
+      if (simTime < press.beat) return;
+      press.beat = simTime + 0.45;
+      addRipple(x, y, { dur: 0.9, maxR: 2 + 4 * power, chars: "~", color: [170, 205, 235], alpha: 0.6 });
+    },
+    onRelease(x, y, power, A) {
+      nearest(A, x, y, 1 + Math.round(power * 2), (e) => !e.leap).forEach((e, n) => {
+        e.leap = { t0: simTime + 0.12 + n * 0.22, dur: 0.95, h: 0.55 + 0.45 * power };
+      });
+      addRipple(x, y, { dur: 1.2, maxR: 7, chars: "~", color: [170, 205, 235] });
     },
     retarget: [2.5, 6],
     direction: 0,
@@ -380,6 +459,14 @@ const ANIMALS = [
     scene: "deep",
     hint: "Click to send a wave of light through the jellyfish",
     tapHelp: "A ring of light spreads from the click; each jellyfish glows and pulses as it passes.",
+    help: {
+      poke: "It squeezes hard and jets away with a flash.",
+      drag: "Paints light: each jellyfish glows as your pointer passes, and the glow lingers in the water.",
+      hold: "Draws the jellyfish in around the spot; let go to send them out on a bright wave.",
+    },
+    ask: { poke: "Try clicking a jellyfish", drag: "Try dragging to paint with light", hold: "Try pressing and holding to gather the jellyfish" },
+    goal: { name: "All aglow", text: "Have every jellyfish glowing at once, by painting." },
+    rare: { name: "Comb jelly", shimmer: true, pal: { bell: [120, 255, 220], core: [240, 255, 250], arm: [160, 230, 255] } },
     onTap(x, y, A) {
       const maxR = Math.hypot(R.W, R.H) * 0.75;
       const dur = 2.6;
@@ -390,6 +477,42 @@ const ANIMALS = [
         const d = Math.min(1, Math.hypot(e.x - x, e.y - y) / maxR);
         e.glowIn = (1 - Math.pow(1 - d, 1 / 2.2)) * dur;
       }
+    },
+    onPoke(e, x, y) {
+      e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01; // a fresh squeeze
+      e.glowAge = 0;
+      e.seek = null;
+      e.scare = { x, y, until: simTime + 1.6, power: 1.6 };
+      sparks(e.x, e.y, 10, "*+·", JF_CORE, 7, 0.7);
+    },
+    onDrag(g, x, y, A) {
+      addMark(x + rand(-1, 1) * R.cell, y + rand(-1, 1) * R.cell, pick("·°."), JF_GLOW, 2.4, 0.9);
+      const reach = tapReach() * 0.55;
+      const live = livingOf(A);
+      let lit = 0;
+      for (const e of live) {
+        const near = Math.hypot(e.x - x, e.y - y) < reach + A.radius * scaleFor(e) * R.cell * 0.5;
+        if (near && (e.glowAge == null || e.glowAge > 1)) e.glowAge = 0;
+        if (e.glowAge != null && e.glowAge < 2.2) lit++;
+      }
+      if (live.length >= 4 && lit === live.length) note("jellyfish.goal", true);
+    },
+    onHold(x, y, power, dt, A) {
+      const range = tapReach() * (1 + 2 * power);
+      for (const e of livingOf(A)) {
+        if (Math.hypot(e.x - x, e.y - y) < range) e.seek = { x, y, until: simTime + 0.25, cells: 7, near: 5, crowd: 1 };
+      }
+    },
+    onRelease(x, y, power, A) {
+      A.onTap(x, y, A);
+      const range = tapReach() * (1 + 2 * power);
+      for (const e of livingOf(A)) {
+        if (Math.hypot(e.x - x, e.y - y) > range) continue;
+        e.seek = null;
+        e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01;
+        e.scare = { x, y, until: simTime + 1.2 + power, power: 1 + 1.5 * power };
+      }
+      sparks(x, y, 10 + 20 * power, "·*°", JF_CORE, 10, 1);
     },
     direction: 0,
     spread: 0.12,
@@ -492,6 +615,15 @@ const ANIMALS = [
     scene: "reeds",
     hint: "Click to call a dragonfly over",
     tapHelp: "The nearest dragonfly comes over and hovers beside your pointer, following it for a while.",
+    hovers: true,
+    help: {
+      poke: "It flies a quick loop, then hovers face to face with your pointer.",
+      drag: "The dragonflies race along the route you draw, nose to tail.",
+      hold: "A swarm gathers around your pointer and picks up every dragonfly it passes; let go and they burst away.",
+    },
+    ask: { poke: "Try clicking a dragonfly", drag: "Try drawing a route for the dragonflies", hold: "Try pressing and holding to gather a swarm" },
+    goal: { name: "Swarm", text: "Gather eight dragonflies in one swarm: hold, and sweep up more with the pointer." },
+    rare: { name: "Emperor dragonfly", big: 1.3, pal: { body: [250, 200, 50], band: [40, 90, 200], eye: [60, 200, 120] } },
     onTap(x, y, A) {
       const live = livingOf(A);
       const following = live.filter((e) => e.follow).sort((a, b) => a.follow.until - b.follow.until);
@@ -512,6 +644,50 @@ const ANIMALS = [
         best.follow = { until: simTime + 9, side, x, y, jx: 0, jy: 0, next: 0 };
       }
       addRipple(x, y, { dur: 0.6, maxR: 2.5, chars: "·", color: [140, 230, 230], alpha: 0.7 });
+    },
+    onPoke(e, x, y) {
+      e.follow = e.route = e.orbit = null;
+      // one tight circle, starting the way it is heading
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      const r = 5 * scaleFor(e) * R.cell;
+      const side = e.heading + (dir * Math.PI) / 2;
+      e.loop = { t0: simTime, dur: 0.7, cx: e.x + Math.cos(side) * r, cy: e.y + Math.sin(side) * r, r, dir, a0: side + Math.PI, face: 4.5 };
+      sparks(x, y, 5, "·", [140, 230, 230], 5, 0.5);
+    },
+    onDragStart(g, A) {
+      nearest(A, g.path[0].x, g.path[0].y, 6).forEach((e, n) => {
+        e.follow = e.orbit = e.loop = e.face = null;
+        e.route = { g, i: 0, step: 1, cells: 30 - n * 2, until: simTime + 14 };
+      });
+    },
+    onHoldStart(x, y, A) {
+      nearest(A, x, y, 4).forEach((e, n) => A.enlist(e, n, x, y));
+    },
+    // the swarm takes in every dragonfly the pointer comes near
+    onHold(x, y, power, dt, A) {
+      const live = livingOf(A);
+      let n = live.filter((e) => e.orbit && e.orbit.hold).length;
+      for (const e of live) {
+        if (n >= 10) break;
+        if ((e.orbit && e.orbit.hold) || Math.hypot(e.x - x, e.y - y) > 9 * R.cell * settings.size) continue;
+        A.enlist(e, n++, x, y);
+        sparks(e.x, e.y, 3, "·", [140, 230, 230], 4, 0.4);
+      }
+    },
+    enlist(e, n, x, y) {
+      e.follow = e.route = e.loop = e.face = null;
+      e.orbit = { hold: true, x, y, r: (3 + 1.5 * n) * R.cell * settings.size, dir: n & 1 ? -1 : 1, cells: 16, crowd: 1 };
+    },
+    onRelease(x, y, power, A) {
+      let close = 0;
+      for (const e of livingOf(A)) {
+        if (!e.orbit || !e.orbit.hold) continue;
+        if (Math.hypot(e.x - x, e.y - y) < 22 * R.cell * settings.size) close++;
+        e.orbit = null;
+        e.scare = { x, y, until: simTime + 0.5 + 0.5 * power, power: 2 + 3 * power };
+      }
+      if (close >= quorum(A, 8)) note("dragonflies.goal", true);
+      sparks(x, y, 8 + 12 * power, "·'", [140, 230, 230], 12, 0.6);
     },
     behave(e, t, dt, k) {
       const f = e.follow;
@@ -603,24 +779,53 @@ const ANIMALS = [
     scene: "lilies",
     hint: "Click to give the frogs a fly to catch",
     tapHelp: "A fly buzzes where you click. The nearest frog turns, hops closer and catches it with its tongue.",
+    help: {
+      poke: "It croaks and leaps away, and the frogs around it answer one after another.",
+      drag: "Keep-away: a fly follows your pointer and the frogs chase it. Slow down and it is caught.",
+      hold: "Lets go a swarm of flies, more the longer you hold.",
+    },
+    ask: { poke: "Try clicking a frog", drag: "Try dragging: the frogs will chase the fly", hold: "Try pressing and holding to release a swarm of flies" },
+    goal: { name: "Keep-away", text: "Keep the fly away from the frogs for 15 seconds." },
+    rare: { name: "Blue dart frog", pal: { skin: [40, 110, 240], spot: [14, 20, 44], eye: [24, 28, 44], stripe: [96, 172, 255] } },
     onTap(x, y, A) {
-      const flies = props.filter((p) => p.type === "fly" && !p.caught);
-      if (flies.length >= 3) removeProp(flies[0]);
-      const fly = { type: "fly", x, y, ax: x, ay: y, age: 0, life: 16, seed: rand(0, 100), caught: false, frozen: false, frog: null };
-      props.push(fly);
-      let best = null;
-      let bestD = Infinity;
-      for (const e of livingOf(A)) {
-        if (e.hunt) continue;
-        const d = Math.hypot(e.x - x, e.y - y);
-        if (d < bestD) {
-          bestD = d;
-          best = e;
-        }
+      releaseFly(x, y, A, 3);
+    },
+    onPoke(e, x, y, A) {
+      croak(e);
+      // the others answer, nearest first
+      const range = tapReach() * 2.5;
+      for (const o of livingOf(A)) {
+        const d = Math.hypot(o.x - e.x, o.y - e.y);
+        if (o !== e && d < range) o.croakAt = simTime + 0.35 + (d / range) * 1.6;
       }
-      if (best) {
-        best.hunt = { fly, state: "stalk", close: false };
-        fly.frog = best;
+      if (e.hunt) return; // too busy with a fly to be chased off
+      // one big leap, straight away from the pointer
+      const d = Math.hypot(e.x - x, e.y - y);
+      e.heading = d > R.cell ? Math.atan2(e.y - y, e.x - x) : e.heading + Math.PI;
+      e.angVel = 0;
+      e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01;
+      e.scare = { x, y, until: simTime + 1.2, power: 1.2 };
+    },
+    onDragStart(g, A) {
+      const { x, y } = g.path[0];
+      const fly = { type: "fly", x, y, ax: x, ay: y, age: 0, life: 1e9, seed: rand(0, 100), caught: false, frozen: false, frog: null, held: true, t0: simTime, more: simTime + 4 };
+      props.push(fly);
+      g.fly = fly;
+      for (const e of nearest(A, x, y, 2, (o) => !o.hunt)) e.hunt = { fly, state: "stalk", close: false };
+    },
+    onDragEnd(g) {
+      const f = g.fly;
+      if (!f || !f.held || !props.includes(f)) return;
+      // let go: an ordinary fly again, and the frogs get it
+      Object.assign(f, { held: false, ax: f.x, ay: f.y, life: f.age + 8 });
+      stat("keepAway", Math.floor(simTime - f.t0), "max");
+    },
+    onRelease(x, y, power, A) {
+      const n = 2 + Math.round(power * 4);
+      for (let q = 0; q < n; q++) {
+        const a = rand(0, TAU);
+        const r = Math.sqrt(Math.random()) * tapReach() * 0.6;
+        releaseFly(x + Math.cos(a) * r, y + Math.sin(a) * r, A, 6);
       }
     },
     behave(e, t, dt, k) {
@@ -640,25 +845,48 @@ const ANIMALS = [
         const s = (t - h.t0) / 0.42;
         e.speedMod = 0;
         e.tongue = s < 0.4 ? s / 0.4 : s < 0.5 ? 1 : Math.max(0, 1 - (s - 0.5) / 0.5);
-        if (s >= 0.4) f.caught = true;
+        if (s >= 0.4 && !f.caught && !h.missed) {
+          // a fly on your pointer, or a dragonfly, may have moved on by the time the tongue gets there
+          if ((f.held || f.bug) && (Math.hypot(f.x - h.tx, f.y - h.ty) > 2.2 * R.cell || (f.bug && !h.lucky))) {
+            h.missed = true;
+            if (f.bug) f.bug.scare = { x: e.x, y: e.y, until: t + 0.8, power: 3 };
+          }
+          else {
+            f.caught = true;
+            if (f.held) {
+              f.held = false;
+              const kept = Math.floor(t - f.t0);
+              stat("keepAway", kept, "max");
+              showHint(`Caught after ${kept} s`, 2600);
+            }
+          }
+        }
         if (f.caught) {
           f.x = lerp(mx, h.tx, e.tongue);
           f.y = lerp(my, h.ty, e.tongue);
         }
         if (s >= 1) {
-          f.frog = null;
-          removeProp(f);
-          e.hunt = null;
           e.tongue = 0;
-          e.gulpAt = t;
+          if (h.missed) {
+            // back to stalking a fly on the pointer; a dragonfly has got away
+            Object.assign(h, { state: "stalk", missed: false, wait: t + 0.5 });
+            if (f.bug) removeProp(f);
+          } else {
+            f.frog = null;
+            removeProp(f);
+            e.hunt = null;
+            e.gulpAt = t;
+            stat("flies", 1);
+          }
         }
         return { dx: Math.cos(e.heading), dy: Math.sin(e.heading), boost: 0, turnMul: 0 };
       }
       const want = Math.atan2(f.y - e.y, f.x - e.x);
       h.close = Math.hypot(f.x - mx, f.y - my) < 11 * k * R.cell;
-      if (h.close && !e.airborne && Math.abs(angleDiff(want, e.heading)) < 0.2) {
+      if (h.close && !e.airborne && t >= (h.wait || 0) && Math.abs(angleDiff(want, e.heading)) < 0.2) {
         Object.assign(h, { state: "tongue", t0: t, tx: f.x, ty: f.y });
-        f.frozen = true;
+        if (f.bug) met();
+        else if (!f.held) f.frozen = true;
       }
       // bigger leaps while the fly is far away
       const far = Math.hypot(f.x - e.x, f.y - e.y) / (14 * k * R.cell);
@@ -691,7 +919,9 @@ const ANIMALS = [
         if (e.hunt.close || e.hunt.state === "tongue") {
           if (!e.airborne) e.phaseMod = 0;
         } else e.phaseMod = 1.8;
-      }
+      } else if (e.scare || e.seek) e.phaseMod = 2;
+      else if (weather.rain > 0.3) e.phaseMod = 1.5; // frogs like a shower
+      if (e.croakAt && t >= e.croakAt) croak(e);
       e.gulp = e.gulpAt ? clamp(1 - (t - e.gulpAt) / 0.7, 0, 1) : 0;
     },
     sample(u, v, e) {
@@ -741,6 +971,14 @@ const ANIMALS = [
     scene: "sky",
     hint: "Click to gather the cranes into a V",
     tapHelp: "The crane nearest the click takes the lead and the rest of the flock forms a V behind it for a while.",
+    help: {
+      poke: "That crane takes the lead, and the V forms behind it.",
+      drag: "The V flies the route you draw.",
+      hold: "A thermal: the whole flock circles the spot and spirals up, for longer the longer you hold.",
+    },
+    ask: { poke: "Try clicking a crane to make it the leader", drag: "Try drawing a route for the cranes", hold: "Try pressing and holding to raise a thermal" },
+    goal: { name: "Flight plan", text: "Fly the V along a route you drew for 10 seconds." },
+    rare: { name: "White crane", pal: { white: [250, 250, 252], black: [236, 236, 242], feather: [214, 216, 226], crown: [250, 196, 60] } },
     onTap(x, y, A) {
       const live = livingOf(A);
       addRipple(x, y, { dur: 0.9, maxR: 4, chars: "'`", color: [200, 210, 235], alpha: 0.7 });
@@ -749,19 +987,35 @@ const ANIMALS = [
       let lead = live[0];
       for (const e of live) if (Math.hypot(e.x - x, e.y - y) < Math.hypot(lead.x - x, lead.y - y)) lead = e;
       const toMid = Math.hypot(R.W / 2 - lead.x, R.H / 2 - lead.y);
-      const h = toMid < Math.min(R.W, R.H) * 0.15 ? lead.heading : Math.atan2(R.H / 2 - lead.y, R.W / 2 - lead.x);
-      const fx = Math.cos(h);
-      const fy = Math.sin(h);
-      // the others fill the arm on their own side, nearest first, keeping the arms even
-      const rest = live.filter((e) => e !== lead).sort((a, b) => Math.hypot(a.x - lead.x, a.y - lead.y) - Math.hypot(b.x - lead.x, b.y - lead.y));
-      const count = { "-1": 0, 1: 0 };
-      lead.slot = null;
-      for (const e of rest) {
-        let side = (e.x - lead.x) * -fy + (e.y - lead.y) * fx >= 0 ? 1 : -1;
-        if (count[side] > count[-side]) side = -side;
-        e.slot = { rank: ++count[side], side };
+      formV(lead, toMid < Math.min(R.W, R.H) * 0.15 ? lead.heading : Math.atan2(R.H / 2 - lead.y, R.W / 2 - lead.x), A);
+    },
+    onPoke(e, x, y, A) {
+      sparks(x, y, 6, "'`", [200, 210, 235], 5, 0.6);
+      if (livingOf(A).length >= 2) formV(e, e.heading, A);
+    },
+    onDragStart(g, A) {
+      const live = livingOf(A);
+      if (live.length < 2) return;
+      const { x, y } = g.path[0];
+      // the V already flying takes the route; otherwise the nearest crane leads one
+      const flying = flock.v && live.includes(flock.v.leader);
+      if (!flying) {
+        const lead = nearest(A, x, y, 1)[0];
+        formV(lead, Math.atan2(y - lead.y, x - lead.x), A);
       }
-      flock.v = { until: simTime + 14, heading: h, leader: lead, t0: simTime };
+      flock.v.route = { g, i: 0, flown: 0 };
+    },
+    onHoldStart(x, y, A) {
+      flock.v = null;
+      livingOf(A).forEach((e, n) => {
+        e.slot = null;
+        e.orbit = { hold: true, x, y, r: (9 + 5 * n) * R.cell * settings.size, dir: 1, cells: 7, turn: 6, rise: 0.12, crowd: 0.8 };
+      });
+    },
+    onRelease(x, y, power, A) {
+      for (const e of livingOf(A)) {
+        if (e.orbit && e.orbit.hold) Object.assign(e.orbit, { hold: false, until: simTime + 4 + 6 * power });
+      }
     },
     behave(e, t, dt, k) {
       const V = flock.v;
@@ -772,14 +1026,29 @@ const ANIMALS = [
         return null;
       }
       if (e === L) {
+        // a drawn route: the leader steers for the next point along it
+        const Rt = V.route;
+        let routed = false;
+        if (Rt) {
+          const pts = Rt.g.path;
+          while (Rt.i < pts.length && Math.hypot(pts[Rt.i].x - L.x, pts[Rt.i].y - L.y) < 7 * R.cell) Rt.i++;
+          if (Rt.i < pts.length) {
+            const want = Math.atan2(pts[Rt.i].y - L.y, pts[Rt.i].x - L.x);
+            V.heading += clamp(angleDiff(want, V.heading), -1.5 * dt, 1.5 * dt);
+            V.until = Math.max(V.until, t + 6);
+            Rt.flown += dt;
+            if (Rt.flown >= 10) note("cranes.goal", true);
+            routed = true;
+          } else if (!Rt.g.live) V.route = null;
+        }
         // near an edge the leader swings the V back round towards the middle
         const edge = 16 * R.cell;
-        if (L.x < edge || L.x > R.W - edge || L.y < edge || L.y > R.H - edge) {
+        if (!routed && (L.x < edge || L.x > R.W - edge || L.y < edge || L.y > R.H - edge)) {
           const back = Math.atan2(R.H / 2 - L.y, R.W / 2 - L.x);
           V.heading += clamp(angleDiff(back, V.heading), -0.45 * dt, 0.45 * dt);
         }
         // and eases off while the others catch up
-        return { dx: Math.cos(V.heading), dy: Math.sin(V.heading), boost: lerp(0.55, 1, clamp((t - V.t0) / 5, 0, 1)), turnMul: 3 };
+        return { dx: Math.cos(V.heading), dy: Math.sin(V.heading), boost: lerp(0.55, routed ? 1.5 : 1, clamp((t - V.t0) / 5, 0, 1)), turnMul: 3 };
       }
       if (!e.slot) return null;
       const fx = Math.cos(V.heading);
@@ -817,8 +1086,8 @@ const ANIMALS = [
     prep(e, sway, t, dt) {
       // now and then a crane holds its wings out and glides; catching up means flapping harder
       const hurry = (e.boost || 1) > 1.2;
-      // back to its own height once the V breaks up
-      if (e.z0 != null && (!flock.v || !e.slot)) {
+      // back to its own height once the V or the thermal breaks up
+      if (e.z0 != null && (!flock.v || !e.slot) && !e.orbit) {
         e.z += (e.z0 - e.z) * Math.min(1, dt * 0.3);
         if (Math.abs(e.z0 - e.z) < 0.01) e.z0 = null;
       }
@@ -878,6 +1147,14 @@ const ANIMALS = [
     scene: "sand",
     hint: "Click near the crabs to make them dig in",
     tapHelp: "Crabs near the click dig into the sand, eyes peeking out, then pop back up. They scuttle away from the pointer.",
+    help: {
+      poke: "It snaps its claws at you and scuttles off.",
+      drag: "Sends a wave up the beach the way you drag; crabs duck into the sand as it passes.",
+      hold: "Builds a sandcastle, bigger the longer you hold; the crabs nearby gather round it.",
+    },
+    ask: { poke: "Try clicking a crab", drag: "Try dragging to send a wave up the beach", hold: "Try pressing and holding to build a sandcastle" },
+    goal: { name: "Castle party", text: "Gather five crabs around one sandcastle." },
+    rare: { name: "Ghost crab", pal: { shell: [228, 224, 208], dark: [170, 162, 142], claw: [242, 238, 226] } },
     onTap(x, y, A) {
       const reach = tapReach();
       for (const e of livingOf(A)) {
@@ -886,6 +1163,41 @@ const ANIMALS = [
         e.digUntil = simTime + rand(3.2, 5);
       }
       addRipple(x, y, { dur: 0.8, maxR: Math.max(4, (reach / R.cell) * 0.5), chars: ":.", color: [214, 184, 140], alpha: 0.7 });
+    },
+    onPoke(e, x, y) {
+      e.digAt = 0;
+      e.seek = null;
+      e.pinchAt = simTime;
+      // two snaps on the spot, then off
+      e.scare = { x, y, from: simTime + 0.45, until: simTime + 1.8, power: 1.2 };
+      addMark(e.x, e.y - 6 * scaleFor(e) * R.cell, "!", [250, 230, 190], 0.8, 1, 0, -2);
+    },
+    onDrag(g, x, y) {
+      addMark(x, y, pick(":."), CRAB_SAND_DARK, 1.8, 0.8); // a groove in the sand
+    },
+    onDragEnd(g) {
+      const a = g.path[0];
+      const b = g.path[g.path.length - 1];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d < 5 * R.cell) return;
+      const run = Math.max(d * 1.5, tapReach() * 1.5);
+      props.push({ type: "wave", x: a.x, y: a.y, dx: (b.x - a.x) / d, dy: (b.y - a.y) / d, age: 0, life: 4.4, run, span: tapReach() * 1.5, front: 0, wet: new Set() });
+    },
+    onRelease(x, y, power, A) {
+      const castles = props.filter((p) => p.type === "castle");
+      if (castles.length >= 2) removeProp(castles[0]);
+      const c = { type: "castle", x, y, age: 0, life: 24, size: 0.75 + 0.9 * power, seed: (Math.random() * 1000) | 0 };
+      props.push(c);
+      // the crabs nearby come and stand round it
+      const near = nearest(A, x, y, 7, (e) => Math.hypot(e.x - x, e.y - y) < tapReach() * 2);
+      near.forEach((e, n) => {
+        const a = (n / near.length) * TAU + rand(-0.2, 0.2);
+        const r = (7.5 * c.size + 6 * scaleFor(e)) * R.cell;
+        e.digAt = 0;
+        e.scare = null;
+        e.seek = { x: x + Math.cos(a) * r, y: y + Math.sin(a) * r * 0.8, until: simTime + 16, cells: 6, near: 1.2, stop: true, castle: c };
+      });
+      sparks(x, y, 10, ".:'", CRAB_SAND, 6, 0.6);
     },
     retarget: [2, 6],
     direction: 90,
@@ -901,12 +1213,17 @@ const ANIMALS = [
       // a pointer close by: claws up and off sideways
       const wary = pointer.active && !e.bokeh && Math.hypot(e.x - pointer.x, e.y - pointer.y) < e.A.radius * scaleFor(e) * R.cell + 70 * R.dpr;
       const w = 0.5 + 0.5 * Math.sin(t * 0.7 + e.seed * 11);
-      e.walk = wary ? 1 : smoothstep(0.2, 0.45, w) * w;
+      // standing at a sandcastle, or on its way somewhere in a hurry
+      const there = e.seek && e.seek.there;
+      const busy = (e.scare && t >= (e.scare.from || 0)) || (e.seek && !there);
+      e.walk = wary || busy ? 1 : there || e.scare ? 0 : smoothstep(0.2, 0.45, w) * w;
       e.speedMod = 1.3 * e.walk;
       e.phaseMod = e.walk;
       e.turnMod = e.walk > 0.1 ? 1 : 0; // only turn while walking
-      // claws open and close; held wide open when wary
-      e.open = wary ? 1 : 0.5 + 0.5 * Math.sin(t * 1.7 + e.seed * 4);
+      // claws open and close; held wide open when wary, waved at a sandcastle, snapped at a poke
+      const pinch = e.pinchAt ? (t - e.pinchAt) / 0.45 : 1;
+      if (pinch >= 1) e.pinchAt = 0;
+      e.open = pinch < 1 ? 0.5 + 0.5 * Math.cos(pinch * TAU * 2) : wary ? 1 : there ? 0.5 + 0.5 * Math.sin(t * 9 + e.seed) : 0.5 + 0.5 * Math.sin(t * 1.7 + e.seed * 4);
       if (!e.pal.rim) e.pal.rim = mix(e.pal.shell, e.pal.dark, 0.45);
       // digging in: down in half a second, a few seconds under, up in a third of one
       let dig = 0;
@@ -1019,11 +1336,62 @@ const ANIMALS = [
     scene: "dusk",
     hint: "Click to make the fireflies flash together",
     tapHelp: "Every firefly flashes at once, then they drift out of step again.",
+    help: {
+      poke: "Caught: it sits on your pointer, glowing steadily, and comes along for a while.",
+      drag: "Light painting: the fireflies your line passes trace it, glowing as they go.",
+      hold: "They gather into a lantern around your pointer; let go for a firework.",
+    },
+    ask: { poke: "Try catching a firefly with a click", drag: "Try drawing a line for the fireflies to trace", hold: "Try pressing and holding to gather a lantern" },
+    goal: { name: "Light writer", text: "Have twelve fireflies tracing one stroke: draw it through the swarm." },
+    traceGoal: 12,
+    rare: { name: "Blue ghost firefly", pal: { glow: [120, 200, 255], body: [50, 60, 80] } },
     onTap(x, y, A) {
       // every firefly flashes now; their own rhythms pull them apart again
       // (they start just short of the brightest point, so the answer to a click is instant)
       for (const e of entities) if (e.A === A && !e.leaving) e.phase = Math.ceil(e.phase / TAU) * TAU + rand(0.3, 0.45);
       addRipple(x, y, { dur: 1, maxR: 6, chars: "·", color: FF_HALO });
+    },
+    onPoke(e, x, y) {
+      e.route = e.orbit = e.scare = null;
+      e.ride = { until: simTime + 8, u: -1.3, ang: e.heading };
+      sparks(x, y, 6, "·", FF_HALO, 4, 0.6);
+    },
+    onDragStart(g, A) {
+      const { x, y } = g.path[0];
+      for (const e of nearest(A, x, y, 5, (o) => !o.ride)) {
+        e.orbit = e.scare = null;
+        e.route = { g, i: 0, step: 1, cells: rand(11, 17), until: simTime + 16, loop: true };
+      }
+    },
+    // the line gathers the fireflies it passes
+    onDrag(g, x, y, A) {
+      addMark(x, y, "·", FF_HALO, 3, 0.5);
+      for (const e of livingOf(A)) {
+        if (e.ride || (e.route && e.route.g === g) || Math.hypot(e.x - x, e.y - y) > 10 * R.cell * settings.size) continue;
+        e.orbit = e.scare = null;
+        e.route = { g, i: g.path.length - 1, step: 1, cells: rand(11, 17), until: simTime + 16, loop: true };
+      }
+    },
+    onDragEnd(g, A) {
+      // they go on tracing the line, back and forth, for a while
+      for (const e of livingOf(A)) if (e.route && e.route.g === g) e.route.until = simTime + 9;
+    },
+    onHoldStart(x, y, A) {
+      for (const e of livingOf(A)) {
+        if (e.ride) continue;
+        e.route = e.scare = null;
+        e.orbit = { hold: true, x, y, r: rand(1.5, 6) * R.cell * settings.size, dir: Math.random() < 0.5 ? -1 : 1, cells: 5, crowd: 0.3 };
+      }
+    },
+    onRelease(x, y, power, A) {
+      for (const e of livingOf(A)) {
+        if (!e.orbit || !e.orbit.hold) continue;
+        e.orbit = null;
+        e.scare = { x, y, until: simTime + 0.7 + 0.6 * power, power: 3 + 5 * power };
+        e.phase = Math.ceil(e.phase / TAU) * TAU + rand(0.3, 0.45);
+      }
+      sparks(x, y, 18 + 30 * power, "·*'", FF_HALO, 9 + 9 * power, 1.1);
+      addRipple(x, y, { dur: 1, maxR: 5 + 6 * power, chars: "·", color: FF_HALO });
     },
     retarget: [1.2, 3.5],
     direction: 0,
@@ -1039,6 +1407,9 @@ const ANIMALS = [
       const q = cycle(e.phase);
       const flash = q < 0.22 ? Math.sin((Math.PI * q) / 0.22) : 0;
       e.glow = Math.min(1.2, (0.1 + 0.9 * flash) * (1 + 0.3 * mood.night));
+      // caught, or tracing a line: lit all the time; in the lantern: brighter the longer you hold
+      if (e.ride || e.route) e.glow = Math.max(e.glow, 1);
+      else if (e.orbit && e.orbit.hold) e.glow = Math.max(e.glow, 0.35 + 0.75 * press.power);
       e.speedMod = 0.6 + 0.6 * vnoise(t * 0.6, 0, e.seed);
     },
     sample(u, v, e) {
@@ -1070,12 +1441,70 @@ const ANIMALS = [
     scene: "stream",
     hint: "Click to make the school swirl into a ball",
     tapHelp: "The school swirls into a tight ball around the click, then streams off again. Minnows shy away from the pointer.",
+    help: {
+      poke: "The school bursts outward from the spot, then finds itself again.",
+      drag: "The school streams along the route you draw, like a ribbon.",
+      hold: "The ball follows your pointer and tightens the longer you hold; let go to scatter it.",
+    },
+    ask: { poke: "Try clicking a minnow", drag: "Try drawing a route for the school", hold: "Try pressing and holding to steer the ball" },
+    goal: { name: "Bait ball", text: "Hold the school in a ball for 10 seconds." },
+    rare: { name: "Goldfish", big: 1.3, pal: { back: [255, 120, 20], side: [255, 190, 70] } },
     onTap(x, y, A) {
+      school.lure = null;
       school.ball = { x, y, until: simTime + 6.5, dir: Math.random() < 0.5 ? -1 : 1, range: Math.max(tapReach() * 3, Math.hypot(R.W, R.H) * 0.32) };
       for (const e of livingOf(A)) e.ballR = rand(0.25, 1);
       addRipple(x, y, { dur: 1.2, maxR: 6, chars: "~", color: [170, 200, 230], alpha: 0.6 });
     },
+    onPoke(e, x, y, A) {
+      school.ball = school.lure = null;
+      for (const o of livingOf(A)) {
+        if (Math.hypot(o.x - x, o.y - y) < tapReach() * 1.6) o.scare = { x, y, until: simTime + rand(0.6, 1), power: 2.4 };
+      }
+      addRipple(x, y, { dur: 0.7, maxR: 5, chars: "°", color: [200, 225, 245], alpha: 0.7 });
+    },
+    onDragStart(g, A) {
+      school.ball = null;
+      school.lure = { g, pos: 0, done: 0, range: Math.hypot(R.W, R.H) * 0.5 };
+      // each fish follows a little further back along the line, so the school strings out
+      for (const e of livingOf(A)) {
+        e.lag = rand(0, 10);
+        e.scare = null;
+      }
+    },
+    onDrag(g, x, y) {
+      if (g.path.length % 3 === 0) addMark(x, y, "~", [170, 200, 230], 1.4, 0.45);
+    },
+    onHoldStart(x, y, A) {
+      school.lure = null;
+      school.ball = { x, y, until: simTime + 999, hold: true, t0: simTime, dir: Math.random() < 0.5 ? -1 : 1, range: Math.max(tapReach() * 3, Math.hypot(R.W, R.H) * 0.32), tight: 1, spin: 1 };
+      for (const e of livingOf(A)) e.ballR = rand(0.25, 1);
+    },
+    onHold(x, y, power) {
+      const B = school.ball;
+      if (!B || !B.hold) return;
+      Object.assign(B, { x, y, tight: 1 - 0.5 * power, spin: 1 + 0.6 * power });
+      if (simTime - B.t0 >= 10) note("minnows.goal", true);
+    },
+    onRelease(x, y, power, A) {
+      if (school.ball && school.ball.hold) school.ball = null;
+      for (const o of livingOf(A)) {
+        if (Math.hypot(o.x - x, o.y - y) < tapReach() * 2) o.scare = { x, y, until: simTime + rand(0.5, 0.9), power: 2 + 2 * power };
+      }
+      addRipple(x, y, { dur: 0.9, maxR: 5 + 4 * power, chars: "°~", color: [200, 225, 245], alpha: 0.7 });
+    },
     behave(e, t, dt, k) {
+      // a drawn route: swim for a point on it, a little behind the head of the school
+      const Lr = school.lure;
+      if (Lr) {
+        const pts = Lr.g.path;
+        const p = pts[clamp(Math.round(Lr.pos - (e.lag || 0)), 0, pts.length - 1)];
+        const lx = p.x - e.x;
+        const ly = p.y - e.y;
+        const ld = Math.hypot(lx, ly) || 1;
+        if (ld < Lr.range) {
+          return { dx: lx / ld + Math.cos(e.heading) * 0.4, dy: ly / ld + Math.sin(e.heading) * 0.4, boost: boostFor(e, k, clamp(ld / R.cell / 0.6, 9, 34)), turnMul: 4, crowd: 1 };
+        }
+      }
       const B = school.ball;
       if (!B) return null;
       if (t > B.until) {
@@ -1087,12 +1516,12 @@ const ANIMALS = [
       const d = Math.hypot(rx, ry) || 1;
       if (d > B.range) return null;
       // circle the spot, each fish on its own orbit, so the ball fills in
-      const orbit = (3 + 9 * (e.ballR || 0.6)) * R.cell * settings.size;
+      const orbit = (3 + 9 * (e.ballR || 0.6)) * R.cell * settings.size * (B.tight || 1);
       const ux = rx / d;
       const uy = ry / d;
       const pull = clamp((d - orbit) / orbit, -1, 3);
       // rush in from afar (about a second), then circle fast
-      const cells = d > orbit * 2 ? clamp(d / R.cell / 1.1, 10, 40) : 11;
+      const cells = d > orbit * 2 ? clamp(d / R.cell / 1.1, 10, 40) : 11 * (B.spin || 1);
       return { dx: -uy * B.dir - ux * pull * 1.4, dy: ux * B.dir - uy * pull * 1.4, boost: boostFor(e, k, cells), turnMul: 3.5, crowd: 0.6 };
     },
     direction: 20,
@@ -1143,6 +1572,14 @@ const ANIMALS = [
     scene: "reef",
     hint: "Click to call a turtle up close",
     tapHelp: "The nearest turtle swims up towards you, growing as it rises, glides past, then dives back down.",
+    help: {
+      poke: "It tucks its flippers in and drifts in a slow spin.",
+      drag: "Sets the current: the turtles turn and glide the way you dragged.",
+      hold: "Bubbles rise from the spot; let go and up to three turtles swim up through them.",
+    },
+    ask: { poke: "Try clicking a turtle", drag: "Try dragging to set the current", hold: "Try pressing and holding to blow bubbles" },
+    goal: { name: "Close encounter", text: "Have two turtles up close at the same time." },
+    rare: { name: "White turtle", pal: { shell: [232, 226, 210], plate: [248, 244, 232], seam: [176, 166, 148], skin: [240, 232, 220], spot: [206, 196, 180] } },
     onTap(x, y, A) {
       let best = null;
       let bestD = Infinity;
@@ -1157,12 +1594,56 @@ const ANIMALS = [
       if (best) best.rise = { t0: simTime, x, y };
       addRipple(x, y, { dur: 1.2, maxR: 5, chars: "°o", color: [150, 200, 220], alpha: 0.7 });
     },
+    onPoke(e) {
+      e.tuck = 1.8;
+      e.push = null;
+      e.spin = { until: simTime + 3.6, w: (Math.random() < 0.5 ? -1 : 1) * 1.5 };
+      sparks(e.x, e.y, 8, "°o.", [170, 212, 240], 4, 0.9);
+    },
+    onDrag(g, x, y) {
+      addMark(x, y, "~", [150, 200, 220], 1.6, 0.6, g.dx * 5, g.dy * 5);
+    },
+    onDragEnd(g, A) {
+      const a = g.path[0];
+      const b = g.path[g.path.length - 1];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d < 5 * R.cell) return;
+      const dx = (b.x - a.x) / d;
+      const dy = (b.y - a.y) / d;
+      for (const e of livingOf(A)) {
+        e.push = { dx, dy, until: simTime + 9, power: 1.7 };
+        e.tuck = Math.max(e.tuck || 0, 0.9);
+      }
+      // streamlines drift across the reef
+      for (let q = 0; q < 26; q++) addMark(rand(0, R.W), rand(0, R.H), pick("~-"), [150, 200, 220], rand(2, 4), 0.45, dx * rand(6, 11), dy * rand(6, 11));
+    },
+    onHold(x, y, power, dt) {
+      if (Math.random() < dt * (6 + 14 * power)) addMark(x + rand(-1.5, 1.5) * R.cell, y, pick("o°."), [170, 212, 240], rand(1.6, 2.6), 0.7, rand(-0.4, 0.4), -rand(3, 6));
+    },
+    onRelease(x, y, power, A) {
+      nearest(A, x, y, 1 + Math.round(power * 2), (e) => !e.rise).forEach((e, n) => {
+        e.spin = null;
+        e.rise = { t0: simTime + n * 0.7, x: x + rand(-4, 4) * R.cell, y: y - rand(2, 7) * R.cell };
+      });
+      for (let q = 0; q < 14 + 20 * power; q++) addMark(x + rand(-2.5, 2.5) * R.cell, y + rand(-1, 1) * R.cell, pick("o°."), [170, 212, 240], rand(1.5, 3), 0.75, rand(-0.6, 0.6), -rand(3, 7));
+    },
     behave(e, t, dt, k) {
       const r = e.rise;
-      if (!r) return null;
+      if (!r) {
+        // poked: flippers in, turning slowly as it drifts
+        const left = e.spin ? e.spin.until - t : 0;
+        if (left <= 0) {
+          e.spin = null;
+          return null;
+        }
+        e.heading += e.spin.w * Math.min(1, left) * dt;
+        e.angVel = 0;
+        return { dx: Math.cos(e.heading), dy: Math.sin(e.heading), boost: 0.35, turnMul: 0 };
+      }
       const a = t - r.t0;
       // rises over 3 s, stays close for 2.5 s, sinks back over 3.5 s
       e.lift = a < 3 ? 0.9 * smoothstep(0, 3, a) : a < 5.5 ? 0.9 : 0.9 * (1 - smoothstep(5.5, 9, a));
+      if (e.lift > 0.7 && !e.guest && livingOf(e.A).filter((o) => o.lift > 0.7).length >= 2) note("turtles.goal", true);
       if (a > 9) {
         e.rise = null;
         e.lift = 0;
@@ -1239,6 +1720,15 @@ const ANIMALS = [
     scene: "garden",
     hint: "Click to make a hummingbird dive",
     tapHelp: "A hummingbird climbs above the spot and swoops down through it in a big U. They shy away from the pointer.",
+    hovers: true,
+    help: {
+      poke: "It hovers face to face with your pointer for a moment, then zips away.",
+      drag: "Draws a row of blossoms; a hummingbird visits each in turn to sip.",
+      hold: "Two hummingbirds spiral up around the spot in a duel, for longer the longer you hold.",
+    },
+    ask: { poke: "Try clicking a hummingbird", drag: "Try dragging to draw a row of blossoms", hold: "Try pressing and holding to start a duel" },
+    goal: { name: "Nectar run", text: "Have every blossom of a row of four or more sipped." },
+    rare: { name: "White hummingbird", pal: { back: [240, 240, 236], throat: [255, 170, 190], belly: [252, 252, 248], wing: [226, 230, 236] } },
     onTap(x, y, A) {
       let best = null;
       let bestD = Infinity;
@@ -1257,7 +1747,81 @@ const ANIMALS = [
       const H = clamp(y - 3 * R.cell, 6 * R.cell, 22 * s);
       best.dive = { state: "climb", c0: simTime, x, y, W: 30 * s, H, side: best.x < x ? -1 : 1, sparkled: false };
     },
-    behave(e, t) {
+    onPoke(e, x, y) {
+      e.dive = e.sip = e.orbit = e.scare = null;
+      e.face = { until: simTime + 4.5, dist: 8, zip: true };
+      sparks(x, y, 5, "·'", [230, 200, 255], 5, 0.5);
+    },
+    onDragStart(g) {
+      g.row = [];
+      g.next = 0;
+    },
+    onDrag(g, x, y) {
+      if (g.len < g.next || g.row.length >= 6) return;
+      g.next = g.len + 9 * R.cell * settings.size;
+      const f = addFlower(x, y, 0.55);
+      f.life = rand(16, 20);
+      g.row.push(f);
+    },
+    onDragEnd(g, A) {
+      if (!g.row || !g.row.length) return;
+      // one bird works along the row; a long row gets a second, from the other end
+      const birds = nearest(A, g.row[0].x, g.row[0].y, g.row.length > 3 ? 2 : 1, (e) => !e.dive && !e.sip);
+      birds.forEach((e, n) => {
+        e.face = e.orbit = e.scare = null;
+        e.sip = { row: g.row, i: n ? g.row.length - 1 : 0, step: n ? -1 : 1, state: "go", t0: simTime };
+      });
+    },
+    onRelease(x, y, power, A) {
+      for (const e of nearest(A, x, y, 2, (o) => !o.dive && !o.sip)) {
+        e.face = e.scare = null;
+        e.orbit = { x, y, t0: simTime, vy: -(3 + 2 * power) * R.cell, r: 4 * R.cell * settings.size, dir: 1, cells: 22, until: simTime + 3 + 3 * power, crowd: 2, turn: 8, zip: true };
+      }
+      addRipple(x, y, { dur: 0.7, maxR: 3, chars: "·'", color: [230, 200, 255] });
+    },
+    behave(e, t, dt) {
+      const S = e.sip;
+      if (S && !e.dive) {
+        // skip blossoms that have wilted, or that the other bird got to first
+        let f = S.row[S.i];
+        while (f && (!props.includes(f) || (f.sipped && S.state === "go"))) {
+          S.i += S.step;
+          f = S.row[S.i];
+        }
+        if (!f || t - S.t0 > 40) e.sip = null;
+        else {
+          // hover beside the blossom, beak in it
+          const k = scaleFor(e);
+          if (S.state === "go" && !S.side) S.side = e.x < f.x ? -1 : 1;
+          const tx = f.x + S.side * 7.4 * k * R.cell;
+          const ty = f.y - 1.2 * k * R.cell;
+          const dx = tx - e.x;
+          const dy = ty - e.y;
+          const d = Math.hypot(dx, dy) || 1;
+          if (S.state === "go") {
+            if (d > 1.2 * R.cell) {
+              e.darting = true;
+              e.speedMod = clamp(d / (5 * R.cell), 0.8, 4);
+              e.turnMod = 1.5;
+              return { dx: dx / d, dy: dy / d, boost: 1, turnMul: 3 };
+            }
+            Object.assign(S, { state: "sip", until: t + 0.9 });
+          }
+          const m = Math.min(1, dt * 10);
+          e.x += dx * m;
+          e.y += dy * m;
+          e.heading += angleDiff(Math.atan2(f.y - e.y, f.x - e.x), e.heading) * m;
+          e.angVel = 0;
+          e.darting = false;
+          if (t > S.until) {
+            f.sipped = true;
+            addMark(f.x, f.y - R.cell, "·", [255, 240, 200], 0.6, 0.9, 0, -2);
+            if (!e.guest && S.row.length >= 4 && S.row.every((q) => q.sipped)) note("hummingbirds.goal", true);
+            Object.assign(S, { i: S.i + S.step, state: "go", side: 0 });
+          }
+          return "placed";
+        }
+      }
       const D = e.dive;
       if (!D) return null;
       if (D.state === "climb") {
@@ -1378,6 +1942,8 @@ const DEFAULTS = {
   bokeh: true,
   random: false,
   reach: 220,
+  surprises: true, // rare animals, visitors from other scenes, weather
+  notes: true, // the field notes journal
   tune: defaultTune(),
 };
 
@@ -1458,6 +2024,160 @@ function saveSettings() {
       /* storage is best effort */
     }
   }, 250);
+}
+
+/* =========================================================================
+   Field notes
+   A journal of what you have tried and found: each gesture on each animal,
+   the rare kind of each species, the visitors and surprises you have seen,
+   and one small challenge per animal. It is stored apart from the settings,
+   so resetting Tweaks never wipes it.
+   ========================================================================= */
+
+const NOTES_KEY = "asciiNewtab.journal";
+// epoch: when the journal was last cleared (or a clear undone), so that a
+// clear in one tab is not undone by another tab merging its copy back in
+let journal = { epoch: 0, found: {}, stats: {} };
+const freshNotes = new Set(); // found since the journal was last opened
+
+const STATS = [
+  ["flowers", "Flowers planted"],
+  ["flies", "Flies caught"],
+  ["keepAway", "Longest keep-away", (v) => `${v} s`],
+  ["wishes", "Wishes made"],
+  ["bottles", "Bottles opened"],
+];
+
+// every entry there is to find; built on first use, once the tables it draws on exist
+let NOTES = null;
+let NOTE_BY_ID = {};
+function allNotes() {
+  if (NOTES) return NOTES;
+  NOTES = [];
+  for (const A of ANIMALS) {
+    const one = A.label.toLowerCase();
+    NOTES.push(
+      { id: `${A.id}.poke`, group: A.id, title: `Click a ${one}`, text: A.help.poke, hint: A.ask.poke },
+      { id: `${A.id}.drag`, group: A.id, title: "Drag", text: A.help.drag, hint: A.ask.drag },
+      { id: `${A.id}.hold`, group: A.id, title: "Press and hold", text: A.help.hold, hint: A.ask.hold },
+      { id: `${A.id}.goal`, group: A.id, title: A.goal.name, text: A.goal.text, hint: A.goal.text },
+      { id: `${A.id}.rare`, group: A.id, title: A.rare.name, text: `The rare ${one}. You saw one and clicked it.`, hint: "A rare one turns up now and then. Click it when you see it.", secret: true },
+    );
+    const G = GUESTS[A.scene];
+    if (G) NOTES.push({ id: `${A.id}.meet`, group: A.id, title: G.title, text: G.text, hint: "Someone else passes through here sometimes.", secret: true });
+  }
+  for (const S of SURPRISES) NOTES.push({ id: `event.${S.id}`, group: "events", title: S.title, text: S.text, hint: S.where, secret: true });
+  NOTE_BY_ID = Object.fromEntries(NOTES.map((n) => [n.id, n]));
+  return NOTES;
+}
+
+function foundCount() {
+  return allNotes().filter((n) => journal.found[n.id]).length;
+}
+
+// today as one number, 20261212: enough to say when something was found
+function dayStamp() {
+  const d = new Date();
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+
+// Records a find, once. The rarer ones (loud) get a toast with a way to the
+// journal; a gesture tried for the first time only gets the quiet line.
+function note(id, loud = false) {
+  if (!settings.notes || journal.found[id]) return false;
+  allNotes();
+  const N = NOTE_BY_ID[id];
+  if (!N) return false;
+  journal.found[id] = dayStamp();
+  saveJournal();
+  freshNotes.add(id);
+  syncNotesButton();
+  const count = `${foundCount()} of ${NOTES.length}`;
+  // never push aside a toast that offers something else (an undo, Keep)
+  if (loud && !(toastAct && toastTag !== "note")) showToast(`Field note: ${N.title}`, "View", () => openNotes(id), { ms: 7000, tag: "note" });
+  else {
+    showHint(`Field note · ${N.title} · ${count}`, 3400);
+    announce(`Field note: ${N.title}. ${count} found.`);
+  }
+  return true;
+}
+
+// a counter (how: "add") or a best (how: "max") kept with the notes
+function stat(key, v, how = "add") {
+  if (!settings.notes) return;
+  const was = journal.stats[key] || 0;
+  const next = how === "max" ? Math.max(was, v) : was + v;
+  if (next === was) return;
+  journal.stats[key] = next;
+  saveJournal();
+}
+
+function sanitizeJournal(raw) {
+  const j = { epoch: 0, found: {}, stats: {} };
+  if (!raw || typeof raw !== "object") return j;
+  allNotes();
+  if (Number.isFinite(raw.epoch)) j.epoch = raw.epoch;
+  if (raw.found && typeof raw.found === "object") {
+    for (const id in raw.found) if (NOTE_BY_ID[id] && Number.isFinite(raw.found[id])) j.found[id] = raw.found[id];
+  }
+  if (raw.stats && typeof raw.stats === "object") {
+    for (const [key] of STATS) if (Number.isFinite(raw.stats[key]) && raw.stats[key] > 0) j.stats[key] = raw.stats[key];
+  }
+  return j;
+}
+
+async function loadJournal() {
+  let saved = null;
+  try {
+    if (hasChromeStorage) {
+      const res = await chrome.storage.sync.get(NOTES_KEY);
+      saved = res[NOTES_KEY] || (await chrome.storage.local.get(NOTES_KEY))[NOTES_KEY] || null;
+    } else {
+      saved = JSON.parse(localStorage.getItem(NOTES_KEY) || "null");
+    }
+  } catch {
+    saved = null;
+  }
+  journal = sanitizeJournal(saved);
+}
+
+let journalTimer = 0;
+function saveJournal() {
+  clearTimeout(journalTimer);
+  journalTimer = setTimeout(() => {
+    try {
+      if (hasChromeStorage) {
+        const copy = structuredClone(journal);
+        chrome.storage.sync.set({ [NOTES_KEY]: copy }).catch(() => chrome.storage.local.set({ [NOTES_KEY]: copy }));
+      } else localStorage.setItem(NOTES_KEY, JSON.stringify(journal));
+    } catch {
+      /* storage is best effort */
+    }
+  }, 400);
+}
+
+// Another tab or device saved its journal. Finds are never lost: both sides
+// end up with everything either has, unless one of them cleared it since.
+function mergeJournal(raw) {
+  const other = sanitizeJournal(raw);
+  if (other.epoch > journal.epoch) {
+    journal = other;
+    freshNotes.clear();
+  } else if (other.epoch < journal.epoch) saveJournal(); // ours is the newer book: send it back
+  else {
+    let ahead = false; // we hold something the other copy lacks
+    for (const id in journal.found) if (!other.found[id]) ahead = true;
+    for (const id in other.found) journal.found[id] = Math.min(journal.found[id] || Infinity, other.found[id]);
+    for (const [key] of STATS) {
+      const mine = journal.stats[key] || 0;
+      const theirs = other.stats[key] || 0;
+      if (mine > theirs) ahead = true;
+      if (theirs > mine) journal.stats[key] = theirs;
+    }
+    if (ahead) saveJournal();
+  }
+  syncNotesButton();
+  if ($("notes").open) renderNotes();
 }
 
 /* =========================================================================
@@ -2402,18 +3122,19 @@ const FLOWER_COLS = [
   [246, 246, 240],
   [255, 136, 64],
 ];
-function addFlower(x, y) {
+// size: 1 for a meadow flower, less for a blossom, more for the big bloom a hold grows
+function addFlower(x, y, size = 1) {
   const flowers = props.filter((p) => p.type === "flower");
   if (flowers.length >= 9) removeProp(flowers[0]);
-  const f = { type: "flower", x, y, age: 0, life: rand(18, 24), col: pick(FLOWER_COLS), turn: rand(0, TAU), side: Math.random() < 0.5 ? -1 : 1, seat: null };
+  const f = { type: "flower", x, y, size, age: 0, life: rand(18, 24), col: pick(FLOWER_COLS), turn: rand(0, TAU), side: Math.random() < 0.5 ? -1 : 1, seat: null };
   props.push(f);
   return f;
 }
 
 function scaleFor(e) {
   const far = 1 - settings.depth * 0.62;
-  // e.lift: a turtle swimming up towards you
-  return settings.size * (e.A.scale || 1) * lerp(far, 1.12, e.z) * (e.bokeh ? 1.7 : 1) * (1 + 0.75 * (e.lift || 0));
+  // e.lift: a turtle swimming up towards you, a koi leaping; e.big: a rare, larger kind
+  return settings.size * (e.A.scale || 1) * (e.big || 1) * lerp(far, 1.12, e.z) * (e.bokeh ? 1.7 : 1) * (1 + 0.75 * (e.lift || 0));
 }
 
 function makeEntity(A, opts = {}) {
@@ -2450,7 +3171,17 @@ function makeEntity(A, opts = {}) {
   };
   e.heading = e.target = dirRad + (A.mode === "flow" ? e.baseOff * Math.PI * tune.spread * 0.35 : rand(-1, 1) * Math.PI * tune.spread);
   if (A.sideways) e.body = e.heading + Math.PI / 2;
+  if (opts.rare) makeRare(e);
+  if (opts.guest) e.guest = opts.guest;
   return e;
+}
+
+// the rare kind of its species: its own colours, sometimes larger
+function makeRare(e) {
+  const rare = e.A.rare;
+  e.rare = true;
+  e.pal = rare.shimmer ? structuredClone(rare.pal) : rare.pal;
+  e.big = rare.big || 1;
 }
 
 function desiredCount(A) {
@@ -2489,14 +3220,17 @@ function setBokehBlur() {
 
 function showAnimal(id) {
   if (!ANIMAL_BY_ID[id] || id === current) return false;
+  cancelPress(); // a drag or a hold in progress belongs to the animal being left
   current = id;
   entities.forEach((e) => (e.leaving = true));
   bokehs.forEach((b) => (b.leaving = true));
   foods.length = 0;
   props.length = 0;
+  marks.length = 0;
   flock.v = null;
-  school.ball = null;
+  school.ball = school.lure = null;
   ripples.length = 0;
+  resetSurprises();
   // trails only fade while the loop runs: don't leave the last animal's behind
   if (!rafId && R.tLife) R.tLife.fill(0);
   syncPopulation();
@@ -2514,7 +3248,7 @@ function switchAnimal(id) {
   announce(`${ANIMAL_BY_ID[id].label} selected`);
   // a new animal: say what a click does (or why nothing moves)
   if (settings.still) showHint(PAUSED_HINT);
-  else showHint();
+  else hintForAnimal(false);
   // Random mode would bring another animal on the next tab: offer, once, to
   // stay with this one instead of letting the pick quietly not stick.
   // While that offer is still up, another pick renames it to match.
@@ -2567,12 +3301,13 @@ function tap(x, y) {
   }
   const A = ANIMAL_BY_ID[current];
   hideHint();
+  if (surpriseTap(x, y)) return;
   A.onTap(x, y, A);
 }
 
-// Space or Enter does what a click does: at the pointer if it rests on the
+// Space does what the mouse button does: at the pointer if it rests on the
 // scene, otherwise at a random spot clear of the text and the edges.
-function tapFromKeyboard() {
+function keySpot() {
   let x = pointer.x;
   let y = pointer.y;
   if (!pointer.active || !pointer.clear || inZone(x / R.cell, y / R.cell, 1)) {
@@ -2582,8 +3317,1246 @@ function tapFromKeyboard() {
       if (!inZone(x / R.cell, y / R.cell, 1.3)) break;
     }
   }
+  return { x, y };
+}
+
+/* ---------- gestures: click an animal, drag, press and hold ----------
+   One press on the scene, from pointer-down (or Space) to release, turns into
+   one of four things: a click on empty space (onTap), a click on an animal
+   (onPoke), a drag (onDragStart / onDrag / onDragEnd, with the path so far)
+   or a hold (onHoldStart / onHold / onRelease, with a 0..1 charge). */
+
+const press = { down: false, id: -1, key: false, x: 0, y: 0, x0: 0, y0: 0, t0: 0, hit: null, mode: "", power: 0, beat: 0, g: null };
+const HOLD_MS = 320; // still for this long: a hold
+const CHARGE_MS = 1400; // then this long to full charge
+
+// the animal drawn under a point, using its own sprite; small ones get some slack
+function entityAt(x, y) {
+  let best = null;
+  let bestScore = Infinity;
+  for (const e of entities) {
+    if (e.leaving || e.fade < 0.5 || !e.posed) continue;
+    const k = scaleFor(e) * (1 + (e.hop || 0));
+    const slack = Math.max(1.2, (16 * R.dpr) / R.cell - e.A.radius * k * 0.12);
+    const dx = (x - e.x) / R.cell;
+    const dy = (y - e.y) / R.cell;
+    if (Math.hypot(dx, dy) > e.A.radius * k + slack) continue;
+    const ang = bodyAngle(e);
+    const cs = Math.cos(ang) / k;
+    const sn = Math.sin(ang) / k;
+    for (let ring = 0; ring <= 2; ring++) {
+      const r = (slack * ring) / 2;
+      let found = false;
+      for (let q = 0; q < (ring ? 8 : 1) && !found; q++) {
+        const px = dx + Math.cos((q * TAU) / 8) * r;
+        const py = dy + Math.sin((q * TAU) / 8) * r;
+        found = !!e.A.sample(px * cs + py * sn, -px * sn + py * cs, e);
+      }
+      if (!found) continue;
+      // the one most squarely under the pointer; of two, the nearer the eye
+      const score = ring - (e.z + (e.lift || 0)) * 0.5;
+      if (score < bestScore) {
+        bestScore = score;
+        best = e;
+      }
+      break;
+    }
+  }
+  return best;
+}
+
+function pressStart(x, y, id, key = false) {
+  Object.assign(press, { down: true, id, key, x, y, x0: x, y0: y, t0: performance.now(), hit: key || settings.still ? null : entityAt(x, y), mode: "", power: 0, beat: 0, g: null });
+}
+
+function pressMove(x, y) {
+  press.x = x;
+  press.y = y;
+  if (settings.still || press.key) return;
+  const A = ANIMAL_BY_ID[current];
+  if (!press.mode && Math.hypot(x - press.x0, y - press.y0) > 10 * R.dpr) {
+    press.mode = "drag";
+    press.g = { path: [{ x: press.x0, y: press.y0 }], live: true, len: 0, dx: 0, dy: 0 };
+    hideHint();
+    if (A.onDragStart) A.onDragStart(press.g, A);
+  }
+  if (press.mode !== "drag") return;
+  const g = press.g;
+  const last = g.path[g.path.length - 1];
+  const d = Math.hypot(x - last.x, y - last.y);
+  if (d < 1.5 * R.cell || g.path.length >= 160) return;
+  g.dx = (x - last.x) / d;
+  g.dy = (y - last.y) / d;
+  g.len += d;
+  g.path.push({ x, y });
+  if (A.onDrag) A.onDrag(g, x, y, A);
+}
+
+function pressEnd() {
+  if (!press.down) return;
+  const A = ANIMAL_BY_ID[current];
+  const { mode, x, y, g, hit } = press;
+  press.down = false;
+  press.mode = "";
+  if (mode === "drag") {
+    g.live = false;
+    if (A.onDragEnd) A.onDragEnd(g, A);
+    if (g.path.length >= 4) note(`${A.id}.drag`);
+  } else if (mode === "hold") {
+    if (A.onRelease) A.onRelease(x, y, press.power, A);
+    press.power = 0;
+    note(`${A.id}.hold`);
+  } else if (hit && !settings.still && !hit.leaving && entities.includes(hit)) poke(hit, x, y);
+  else tap(press.x0, press.y0);
+}
+
+// the press is over without a release (the window lost focus, another animal was picked)
+function cancelPress() {
+  if (!press.down) return;
+  if (press.mode) pressEnd();
+  else press.down = false;
+}
+
+// a press that stays put becomes a hold, and charges
+function stepPress(dt) {
+  if (!press.down || press.mode === "drag") return;
+  const A = ANIMAL_BY_ID[current];
+  const held = performance.now() - press.t0;
+  if (press.key && pointer.active && pointer.clear) {
+    press.x = pointer.x;
+    press.y = pointer.y;
+  }
+  if (!press.mode) {
+    if (held < HOLD_MS) return;
+    press.mode = "hold";
+    press.hit = null;
+    hideHint();
+    if (A.onHoldStart) A.onHoldStart(press.x, press.y, A);
+  }
+  press.power = clamp((held - HOLD_MS) / CHARGE_MS, 0, 1);
+  if (A.onHold) A.onHold(press.x, press.y, press.power, dt, A);
+}
+
+// a click on an animal itself
+function poke(e, x, y) {
+  const A = ANIMAL_BY_ID[current];
+  hideHint();
+  if (surpriseTap(x, y)) return;
+  if (e.rare) foundRare(e);
+  if (e.A !== A || !A.onPoke) {
+    // a visitor from another scene: it just startles
+    e.scare = { x, y, until: simTime + 1.2, power: 1.6 };
+    sparks(x, y, 5, "·'", [220, 228, 240], 5, 0.5);
+    return;
+  }
+  A.onPoke(e, x, y, A);
+  note(`${A.id}.poke`);
+}
+
+// Enter: a click on the animal nearest the pointer, or on any one of them
+function pokeFromKeyboard() {
+  if (settings.still) {
+    showHint(PAUSED_HINT);
+    return;
+  }
+  const A = ANIMAL_BY_ID[current];
+  const live = livingOf(A);
+  if (!live.length) return;
+  const e = pointer.active && pointer.clear ? nearest(A, pointer.x, pointer.y, 1)[0] : pick(live);
   dismissWelcome();
-  tap(x, y);
+  poke(e, e.x, e.y);
+}
+
+// how many animals a challenge that counts them asks for: fewer in a scene that holds fewer
+function quorum(A, n) {
+  return Math.max(2, Math.min(n, livingOf(A).length));
+}
+
+// the n animals of a kind nearest a point, nearest first
+function nearest(A, x, y, n = 1, ok = null) {
+  return livingOf(A)
+    .filter((e) => !ok || ok(e))
+    .map((e) => [Math.hypot(e.x - x, e.y - y), e])
+    .sort((a, b) => a[0] - b[0])
+    .slice(0, n)
+    .map((p) => p[1]);
+}
+
+// butterflies: off its flower
+function unperch(e) {
+  if (e.perch && e.perch.f.seat === e) e.perch.f.seat = null;
+  e.perch = null;
+}
+
+// frogs: a fly buzzes at the spot and the nearest free frog goes for it
+function releaseFly(x, y, A, max = 3) {
+  const flies = props.filter((p) => p.type === "fly" && !p.caught && !p.held);
+  if (flies.length >= max) removeProp(flies[0]);
+  const fly = { type: "fly", x, y, ax: x, ay: y, age: 0, life: 16, seed: rand(0, 100), caught: false, frozen: false, frog: null };
+  props.push(fly);
+  const frog = nearest(A, x, y, 1, (e) => !e.hunt)[0];
+  if (frog) {
+    frog.hunt = { fly, state: "stalk", close: false };
+    fly.frog = frog;
+  }
+}
+
+// frogs: the throat puffs out and a ring of sound spreads
+function croak(e) {
+  e.croakAt = 0;
+  e.gulpAt = simTime;
+  if (!e.bokeh && e.fade > 0.5) addRipple(e.x, e.y, { dur: 0.7, maxR: 3.2, chars: "()", color: [176, 218, 132], alpha: 0.7 });
+}
+
+// cranes: `lead` takes the front and the rest of the flock fills the two arms
+// behind it, each on its own side, nearest first, keeping the arms even
+function formV(lead, h, A) {
+  const fx = Math.cos(h);
+  const fy = Math.sin(h);
+  const rest = livingOf(A)
+    .filter((e) => e !== lead)
+    .sort((a, b) => Math.hypot(a.x - lead.x, a.y - lead.y) - Math.hypot(b.x - lead.x, b.y - lead.y));
+  const count = { "-1": 0, 1: 0 };
+  lead.slot = null;
+  lead.orbit = null;
+  for (const e of rest) {
+    let side = (e.x - lead.x) * -fy + (e.y - lead.y) * fx >= 0 ? 1 : -1;
+    if (count[side] > count[-side]) side = -side;
+    e.slot = { rank: ++count[side], side };
+    e.orbit = null;
+  }
+  flock.v = { until: simTime + 14, heading: h, leader: lead, t0: simTime };
+}
+
+/* ---------- marks: loose glyphs and flecks on the scene ----------
+   Sparks, the line of a drag and bubbles are glyphs; rain, leaves on the wind
+   and a comet's tail are flecks, whole cells of colour, which show up far
+   better. Positions are in device pixels, speeds in cells per second. */
+
+const marks = [];
+
+function addMark(x, y, ch, c, life = 1, a = 0.8, vx = 0, vy = 0) {
+  if (marks.length >= 600) marks.shift();
+  marks.push({ x, y, vx, vy, ch, c, age: 0, life, a });
+}
+
+// one cell of colour that moves and fades; solid ones look like things (a
+// leaf), the others like light or water
+function addFleck(x, y, c, life = 1, a = 0.5, vx = 0, vy = 0, solid = false) {
+  if (marks.length >= 600) marks.shift();
+  marks.push({ x, y, vx, vy, c, age: 0, life, a, cell: true, solid });
+}
+
+// a burst of glyphs flying out from a point
+function sparks(x, y, n, chars, c, speed = 7, life = 0.8) {
+  for (let q = 0; q < n; q++) {
+    const a = rand(0, TAU);
+    const s = speed * rand(0.35, 1);
+    addMark(x, y, chars[q % chars.length], c, life * rand(0.6, 1), 0.9, Math.cos(a) * s, Math.sin(a) * s);
+  }
+}
+
+function stepMarks(dt) {
+  let kept = 0;
+  for (const m of marks) {
+    m.age += dt;
+    if (m.age >= m.life) continue;
+    m.x += m.vx * R.cell * dt;
+    m.y += m.vy * R.cell * dt;
+    marks[kept++] = m;
+  }
+  marks.length = kept;
+}
+
+function paintMarks(buf) {
+  for (const m of marks) {
+    if (!m.cell) continue;
+    const i = Math.floor(m.x / R.cell);
+    const j = Math.floor(m.y / R.cell);
+    if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+    const idx = j * R.cols + i;
+    const a = m.a * Math.min(1, m.age / 0.05) * Math.pow(1 - m.age / m.life, 0.6) * R.zone[idx];
+    if (a <= 0.02) continue;
+    if (m.solid) paintCell(buf, idx, m.c, a);
+    else tintCell(buf, idx, m.c, a);
+  }
+}
+
+function drawMarks(half) {
+  for (const m of marks) {
+    if (m.cell) continue;
+    const i = Math.floor(m.x / R.cell);
+    const j = Math.floor(m.y / R.cell);
+    if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+    const a = m.a * Math.min(1, m.age / 0.06) * Math.pow(1 - m.age / m.life, 0.8);
+    if (a <= 0.03) continue;
+    setStyle(ink(m.c[0], m.c[1], m.c[2], a));
+    ctx.fillText(m.ch, i * R.cell + half, j * R.cell + half);
+  }
+}
+
+// a hold charging: a ring around the pointer that grows, and beats once full
+function drawCharge(half) {
+  if (press.mode !== "hold") return;
+  const p = press.power;
+  const radius = 1.6 + 4.4 * p + (p >= 1 ? 0.35 * Math.sin(performance.now() / 90) : 0);
+  const c = ANIMAL_BY_ID[current].trail.color;
+  const n = Math.max(8, Math.ceil(TAU * radius));
+  setStyle(ink(c[0], c[1], c[2], 0.55 + 0.45 * p));
+  for (let q = 0; q < n; q++) {
+    // the ring fills in as the charge builds
+    if (q / n > 0.2 + 0.8 * p) break;
+    const a = (q / n) * TAU - Math.PI / 2;
+    const i = Math.floor(press.x / R.cell + Math.cos(a) * radius);
+    const j = Math.floor(press.y / R.cell + Math.sin(a) * radius);
+    if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+    ctx.fillText(p >= 1 ? "*" : "o", i * R.cell + half, j * R.cell + half);
+  }
+}
+
+/* ---------- shared behaviours ----------
+   What a gesture gave an animal to do, when its own `behave` has nothing for
+   it: leap, ride the pointer, fly a loop, hover face to face, follow a drawn
+   route, circle a spot, go to one, flee one, or be carried along. */
+
+// hoverers only move when they dart
+function quick(e) {
+  if (!e.A.hovers) return;
+  e.darting = true;
+  e.speedMod = 1;
+  e.turnMod = 2.5;
+}
+
+function sharedAct(e, t, dt, k) {
+  const cell = R.cell;
+
+  // koi: out of the water and back in with a splash
+  if (e.leap) {
+    const s = (t - e.leap.t0) / e.leap.dur;
+    if (s >= 1) {
+      e.lift = 0;
+      e.leap = null;
+      addRipple(e.x, e.y, { dur: 0.9, maxR: 5, chars: "o°", color: [200, 225, 245] });
+      sparks(e.x, e.y, 7, "°.", [200, 225, 245], 6, 0.6);
+    } else if (s > 0) {
+      if (!e.leap.up) {
+        e.leap.up = true;
+        addRipple(e.x, e.y, { dur: 0.5, maxR: 3, chars: "°", color: [220, 235, 250] });
+      }
+      e.lift = e.leap.h * Math.sin(Math.PI * s);
+      return { dx: Math.cos(e.heading), dy: Math.sin(e.heading), boost: 2.6, turnMul: 0.3 };
+    }
+  }
+
+  // sitting on the pointer, carried along with it
+  if (e.ride) {
+    if (t > e.ride.until || !pointer.active) e.ride = null;
+    else {
+      const m = Math.min(1, dt * 9);
+      e.x += (pointer.x - Math.cos(e.heading) * e.ride.u * k * cell - e.x) * m;
+      e.y += (pointer.y - Math.sin(e.heading) * e.ride.u * k * cell - e.y) * m;
+      e.heading += angleDiff(e.ride.ang, e.heading) * Math.min(1, dt * 4);
+      e.angVel = 0;
+      return "placed";
+    }
+  }
+
+  // one tight circle in the air
+  if (e.loop) {
+    const L = e.loop;
+    const s = (t - L.t0) / L.dur;
+    if (s >= 1) {
+      e.loop = null;
+      if (L.face) e.face = { until: t + L.face, dist: 9 };
+    } else {
+      const a = L.a0 + L.dir * TAU * s;
+      e.x = L.cx + Math.cos(a) * L.r;
+      e.y = L.cy + Math.sin(a) * L.r;
+      e.heading = a + (L.dir * Math.PI) / 2;
+      e.angVel = 0;
+      e.darting = true;
+      return "placed";
+    }
+  }
+
+  // hovering in front of the pointer, looking at it
+  if (e.face) {
+    const F = e.face;
+    if (t > F.until || !pointer.active) {
+      e.face = null;
+      if (F.zip) e.scare = { x: pointer.x, y: pointer.y, until: t + 0.5, power: 3 };
+    } else {
+      const ax = e.x - pointer.x;
+      const ay = e.y - pointer.y;
+      const d = Math.hypot(ax, ay) || 1;
+      // stays on its own side of the pointer, a little way off
+      const tx = pointer.x + (ax / d) * F.dist * k * cell;
+      const ty = pointer.y + (ay / d) * F.dist * k * cell;
+      const dd = Math.hypot(tx - e.x, ty - e.y) || 1;
+      e.turnMod = 2.5;
+      if (dd > 2 * cell) {
+        e.darting = true;
+        e.speedMod = 1;
+        return { dx: (tx - e.x) / dd, dy: (ty - e.y) / dd, boost: boostFor(e, k, clamp(dd / cell / 0.5, 6, 50)), turnMul: 4 };
+      }
+      e.darting = false;
+      e.speedMod = 0.04;
+      return { dx: -ax, dy: -ay, boost: 1, turnMul: 2 };
+    }
+  }
+
+  // along the line a drag drew: waits at its end while it is still being
+  // drawn, then stops there or turns back
+  if (e.route) {
+    const Rt = e.route;
+    const pts = Rt.g.path;
+    if (t > Rt.until) e.route = null;
+    else {
+      let p = pts[clamp(Rt.i, 0, pts.length - 1)];
+      let d = Math.hypot(p.x - e.x, p.y - e.y);
+      while (d < 2.2 * cell) {
+        const n = Rt.i + Rt.step;
+        if (n < 0 || n >= pts.length) {
+          if (Rt.g.live) break;
+          if (!Rt.loop) e.route = null;
+          Rt.step = -Rt.step;
+          break;
+        }
+        if (!Rt.on) {
+          Rt.on = true;
+          Rt.g.on = (Rt.g.on || 0) + 1;
+          if (e.A.traceGoal && Rt.g.on >= quorum(e.A, e.A.traceGoal)) note(`${e.A.id}.goal`, true);
+        }
+        Rt.i = n;
+        p = pts[n];
+        d = Math.hypot(p.x - e.x, p.y - e.y);
+      }
+      if (e.route) {
+        quick(e);
+        return { dx: (p.x - e.x) / (d || 1), dy: (p.y - e.y) / (d || 1), boost: boostFor(e, k, d < 2.2 * cell ? 0.5 : Rt.cells), turnMul: 5 };
+      }
+    }
+  }
+
+  // circling a spot: the pointer while it is held, a fixed (or rising) one after
+  if (e.orbit) {
+    const O = e.orbit;
+    if (O.hold) {
+      O.x = press.x;
+      O.y = press.y;
+    }
+    const cy = O.vy ? Math.max(6 * cell, O.y + O.vy * (t - O.t0)) : O.y;
+    if (!O.hold && t > O.until) {
+      e.orbit = null;
+      if (O.zip) e.scare = { x: O.x, y: cy, until: t + 0.5, power: 3 };
+    } else {
+      const rx = e.x - O.x;
+      const ry = e.y - cy;
+      const d = Math.hypot(rx, ry) || 1;
+      const ux = rx / d;
+      const uy = ry / d;
+      const pull = clamp((d - O.r) / O.r, -1, 3);
+      // rush in from afar, then circle
+      const cells = d > O.r * 2 ? clamp(d / cell / 1.1, 10, 40) : O.cells;
+      // a thermal lifts the birds in it
+      if (O.rise) {
+        if (e.z0 == null) e.z0 = e.z;
+        e.z = Math.min(1, e.z + O.rise * dt);
+      }
+      quick(e);
+      return { dx: -uy * O.dir - ux * pull * 1.4, dy: ux * O.dir - uy * pull * 1.4, boost: boostFor(e, k, cells), turnMul: O.turn || 3.5, crowd: O.crowd ?? 0.6 };
+    }
+  }
+
+  // going to a spot, and perhaps staying there
+  if (e.seek) {
+    const S = e.seek;
+    if (t > S.until) e.seek = null;
+    else {
+      const dx = S.x - e.x;
+      const dy = S.y - e.y;
+      const d = Math.hypot(dx, dy) || 1;
+      S.there = d < (S.near || 1.5) * cell;
+      if (S.there) return { dx: Math.cos(e.heading), dy: Math.sin(e.heading), boost: S.stop ? 0 : 0.3, turnMul: S.stop ? 0 : 1, crowd: S.crowd || 0 };
+      quick(e);
+      return { dx: dx / d, dy: dy / d, boost: boostFor(e, k, clamp(d / cell / 1.2, S.cells * 0.4, S.cells)), turnMul: 3, crowd: S.crowd || 0 };
+    }
+  }
+
+  // startled: away from a spot (after a beat, for a crab that snaps first)
+  if (e.scare) {
+    const C = e.scare;
+    if (t > C.until) e.scare = null;
+    else if (t < (C.from || 0)) return { dx: Math.cos(e.heading), dy: Math.sin(e.heading), boost: 0, turnMul: 0 };
+    else {
+      const ax = e.x - C.x;
+      const ay = e.y - C.y;
+      const d = Math.hypot(ax, ay);
+      quick(e);
+      // right on the spot there is no "away": keep going the way it faces
+      if (d < cell) return { dx: Math.cos(e.heading), dy: Math.sin(e.heading), boost: 1.5 + C.power, turnMul: 1 };
+      return { dx: ax / d, dy: ay / d, boost: 1.5 + C.power, turnMul: 5 };
+    }
+  }
+
+  // carried along by a gust or a current
+  if (e.push) {
+    const P = e.push;
+    if (t > P.until) e.push = null;
+    else {
+      quick(e);
+      return { dx: P.dx, dy: P.dy, boost: P.power, turnMul: 3, crowd: 1 };
+    }
+  }
+  return null;
+}
+
+/* ---------- surprises: visitors, rare animals, weather ----------
+   Things that happen on their own, one at a time: another species passes
+   through and the residents react, the rare kind of the current animal turns
+   up, the weather changes, something drifts by. None of it runs while
+   Surprises is off or reduced motion is asked for. */
+
+// who passes through which scene, and what the residents make of it
+const GUESTS = {
+  meadow: {
+    animal: "hummingbirds",
+    n: 1,
+    title: "A hummingbird in the meadow",
+    text: "A hummingbird stopped by and sipped from the flowers you planted.",
+    cue: "A hummingbird is visiting · plant it some flowers",
+  },
+  pond: { animal: "dragonflies", n: 2, title: "Dragonflies over the pond", text: "A koi leapt at a dragonfly hovering low over the water.", cue: "Dragonflies are over the pond" },
+  deep: { animal: "turtles", n: 1, wary: 12, title: "A turtle in the deep", text: "A sea turtle swam through, and the jellyfish it brushed lit up and jetted aside.", cue: "A sea turtle is passing through" },
+  reeds: { animal: "frogs", n: 1, title: "A frog in the reeds", text: "A frog hopped in and snapped at a dragonfly.", cue: "A frog is in the reeds" },
+  lilies: { animal: "dragonflies", n: 2, title: "Dragonflies at the lily pond", text: "A frog snapped at a passing dragonfly.", cue: "Dragonflies are over the lily pond" },
+  sand: { animal: "turtles", n: 1, title: "A turtle on the beach", text: "A turtle crossed the beach, and the crabs dug in until it had passed.", cue: "A turtle is crossing the beach" },
+  stream: { animal: "koi", n: 1, wary: 10, title: "A koi in the stream", text: "A koi came up the stream, and the school parted around it.", cue: "A koi is coming up the stream" },
+  reef: { animal: "minnows", n: 12, title: "A shoal on the reef", text: "A shoal of minnows tagged along behind a turtle.", cue: "A shoal of minnows is passing" },
+  garden: {
+    animal: "butterflies",
+    n: 2,
+    title: "Butterflies in the garden",
+    text: "Butterflies came by and landed on the blossoms you drew.",
+    cue: "Butterflies are visiting · draw them some blossoms",
+  },
+};
+
+const surprise = { at: 0, now: null, last: "" };
+
+// They run on battery too: one visitor and one event cost well under a
+// millisecond a frame, so the battery saver leaves them alone.
+function surprisesOn() {
+  return settings.surprises && !reducedMotion.matches;
+}
+
+// the visit in progress has been seen doing its thing
+function met() {
+  note(`${current}.meet`, true);
+}
+
+// a visitor of another species comes in near one side of the scene
+function addGuest(A, side = Math.random() < 0.5 ? -1 : 1, y = rand(0.2, 0.85), late = 0) {
+  const e = makeEntity(A, { x: (side < 0 ? rand(0.03, 0.12) : rand(0.88, 0.97)) * R.W, y: y * R.H, z: rand(0.62, 0.92), fade: -late, guest: true });
+  // it crosses the scene its own way, not the way the residents drift
+  e.heading = e.target = e.course = (side < 0 ? 0 : Math.PI) + rand(-0.4, 0.4);
+  if (A.mode === "flow") e.speedMul *= 1.5; // or a slow one would never get across
+  if (A.sideways) e.body = e.heading + Math.PI / 2;
+  entities.push(e);
+  return e;
+}
+
+// a frog goes for a dragonfly: the usual hunt, with a target that flies off
+function snapAt(S, t, frogs, bugs) {
+  if (t < S.next) return;
+  S.next = t + rand(5, 9);
+  const free = frogs.filter((f) => !f.hunt && !f.leaving);
+  if (!free.length) return;
+  const frog = pick(free);
+  let bug = null;
+  let best = 36 * R.cell;
+  for (const b of bugs) {
+    const d = Math.hypot(b.x - frog.x, b.y - frog.y);
+    if (d < best && !b.leaving && !props.some((p) => p.bug === b)) {
+      best = d;
+      bug = b;
+    }
+  }
+  if (!bug) return;
+  const fly = { type: "fly", bug, x: bug.x, y: bug.y, ax: bug.x, ay: bug.y, age: 0, life: 9, seed: 0, caught: false, frozen: false, frog };
+  props.push(fly);
+  // it nearly always gets away
+  frog.hunt = { fly, state: "stalk", close: false, lucky: Math.random() < 0.15 };
+}
+
+// what the residents and their visitors get up to, scene by scene
+const REACT = {
+  // the hummingbird works its way along the flowers you planted
+  meadow(S, t) {
+    for (const g of S.guests) {
+      if (g.sip) {
+        if (g.sip.row.some((f) => f.sipped)) met();
+        continue;
+      }
+      if (t < (g.rest || 0)) continue;
+      const row = props.filter((p) => p.type === "flower" && !p.sipped && p.age > 0.9 && p.age < p.life - 5).sort((a, b) => a.x - b.x);
+      if (!row.length) continue;
+      g.sip = { row, i: 0, step: 1, state: "go", t0: t };
+      g.rest = t + 4;
+    }
+  },
+  // a koi stalks a dragonfly hovering low and leaps at it
+  pond(S, t, A) {
+    const K = S.stalk;
+    if (K) {
+      const { koi, g } = K;
+      if (t > K.until || koi.leaving || g.leaving || !koi.seek) {
+        if (koi.seek === K.seek) koi.seek = null;
+        S.stalk = null;
+        S.next = t + rand(4, 8);
+        return;
+      }
+      K.seek.x = g.x;
+      K.seek.y = g.y;
+      if (Math.hypot(koi.x - g.x, koi.y - g.y) < 9 * scaleFor(koi) * R.cell) {
+        koi.seek = null;
+        koi.leap = { t0: t, dur: 0.9, h: 0.75 };
+        g.scare = { x: koi.x, y: koi.y, until: t + 0.9, power: 3 };
+        S.stalk = null;
+        S.next = t + rand(8, 14);
+        met();
+      }
+      return;
+    }
+    if (t < S.next) return;
+    const g = pick(S.guests);
+    const koi = nearest(A, g.x, g.y, 1, (e) => !e.leap && !e.seek)[0];
+    if (!koi) return;
+    const seek = { x: g.x, y: g.y, until: t + 7, cells: 11, near: 3 };
+    koi.seek = seek;
+    S.stalk = { koi, g, seek, until: t + 7 };
+  },
+  // the jellyfish it brushes light up and jet aside
+  deep(S, t, A) {
+    for (const g of S.guests) {
+      const kg = scaleFor(g);
+      for (const e of livingOf(A)) {
+        if (Math.hypot(e.x - g.x, e.y - g.y) > (A.radius * scaleFor(e) + 8 * kg) * R.cell) continue;
+        if (e.glowAge != null && e.glowAge < 3) continue;
+        e.glowAge = 0;
+        e.scare = { x: g.x, y: g.y, until: t + 0.9, power: 0.6 };
+        met();
+      }
+    }
+  },
+  // a frog among the dragonflies
+  reeds(S, t, A) {
+    snapAt(S, t, S.guests, livingOf(A));
+  },
+  // dragonflies over the frogs
+  lilies(S, t, A) {
+    snapAt(S, t, livingOf(A), S.guests);
+  },
+  // crabs in the turtle's way dig in until it has passed
+  sand(S, t, A) {
+    for (const g of S.guests) {
+      const lim = 15 * scaleFor(g) * R.cell;
+      for (const e of livingOf(A)) {
+        if (Math.hypot(e.x - g.x, e.y - g.y) > lim) continue;
+        if (!e.digAt || t > e.digUntil) e.digAt = t + rand(0, 0.2);
+        e.digUntil = Math.max(e.digUntil || 0, t + 1.1);
+        e.seek = e.scare = null;
+        met();
+      }
+    }
+  },
+  // the school parts around the koi (see the wary steering in step)
+  stream(S) {
+    if (S.brushed) met();
+  },
+  // the shoal picks a turtle and trails behind it
+  reef(S, t, A, dt) {
+    const turtles = livingOf(A);
+    if (!turtles.length) return;
+    if (!S.lead || !turtles.includes(S.lead) || t > S.swap) {
+      const g = S.guests[0];
+      S.lead = nearest(A, g.x, g.y, 1)[0];
+      S.swap = t + rand(16, 24);
+    }
+    const L = S.lead;
+    const k = scaleFor(L) * R.cell;
+    const hx = Math.cos(L.heading);
+    const hy = Math.sin(L.heading);
+    let close = 0;
+    S.guests.forEach((g, n) => {
+      const back = (8 + (n % 4) * 2.4) * k;
+      const side = ((n % 3) - 1) * 3.2 * k + Math.sin(t * 0.8 + n) * R.cell;
+      g.seek = { x: L.x - hx * back - hy * side, y: L.y - hy * back + hx * side, until: t + 1, cells: 13, near: 2.5, crowd: 1 };
+      if (Math.hypot(g.x - L.x, g.y - L.y) < 20 * k) close++;
+    });
+    // once most of them have kept up with it for a few seconds
+    S.tagged = close >= Math.min(6, S.guests.length) ? (S.tagged || 0) + dt : 0;
+    if (S.tagged > 4) met();
+  },
+  // butterflies settle on the blossoms you drew
+  garden(S, t) {
+    for (const g of S.guests) {
+      if (g.perch) {
+        if (g.perch.state === "sit") met();
+        continue;
+      }
+      if (t < (g.rest || 0)) continue;
+      let f = null;
+      let best = Infinity;
+      for (const p of props) {
+        if (p.type !== "flower" || p.seat || p.age < 0.9 || p.age > p.life - 6) continue;
+        const d = Math.hypot(p.x - g.x, p.y - g.y);
+        if (d < best) {
+          best = d;
+          f = p;
+        }
+      }
+      if (!f) continue;
+      g.perch = { f, state: "fly", t0: t, ang: -Math.PI / 2 + rand(-0.6, 0.6) };
+      f.seat = g;
+      g.rest = t + 9;
+    }
+  },
+};
+
+// another species passes through for a while
+const VISIT = {
+  id: "visit",
+  start(t, A) {
+    const G = GUESTS[A.scene];
+    const GA = ANIMAL_BY_ID[G.animal];
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const y = rand(0.3, 0.75);
+    const guests = [];
+    // a shoal arrives together; the others wherever they like
+    for (let n = 0; n < G.n; n++) guests.push(G.n > 4 ? addGuest(GA, side, y + rand(-0.08, 0.08), rand(0, 0.6)) : addGuest(GA));
+    showHint(G.cue, 3800);
+    return { guests, scene: A.scene, wary: G.wary || 0, until: t + rand(40, 70), next: t + rand(3, 6) };
+  },
+  step(S, t, dt) {
+    S.guests = S.guests.filter((g) => !g.leaving && entities.includes(g));
+    if (!S.guests.length) return false;
+    if (REACT[S.scene]) REACT[S.scene](S, t, ANIMAL_BY_ID[current], dt);
+  },
+  end(S, switching) {
+    for (const g of S.guests) g.leaving = true;
+    if (S.stalk && S.stalk.koi.seek === S.stalk.seek) S.stalk.koi.seek = null;
+    // a resident that was eaten is replaced
+    if (!switching) syncPopulation();
+  },
+};
+
+/* What turns up in the scene itself. `scenes`: where it can happen; `night`:
+   only after dark. start() returns the state of one occurrence (with `until`,
+   its latest end), step() returns false once it is over, shade() darkens
+   cells under the animals, paint() draws over them, tap() takes a click and
+   says whether it used it. */
+
+const PAPER = [250, 246, 232];
+const STAR = [255, 246, 200];
+// small pictures in cells: one letter a colour
+const BOAT = ["....L....", "...LLm...", "M..LLm..d", "MMMMMdddd", ".MMMMddd."];
+// folded from one sheet of coloured paper: L lit, M and m plain, d in shade
+const BOAT_PAPERS = [
+  [228, 88, 72],
+  [242, 184, 58],
+  [78, 136, 224],
+  [240, 120, 170],
+];
+const BOTTLE = [".GGGGG...", "GgPPgGggC", ".GGGGG..."];
+const BOTTLE_PAL = { G: [86, 164, 142], g: [150, 214, 196], P: PAPER, C: [176, 124, 72] };
+
+// what the notes in the bottles say
+const BOTTLE_LINES = [
+  "Whoever finds this: the tide is on your side today.",
+  "Gone looking for a bigger shell. Back soon. H. Crab",
+  "The sea keeps every secret except this one.",
+  "If found, please return to the horizon.",
+  "Day 40. Still floating. No complaints.",
+  "Somewhere, a turtle is taking the long way home.",
+  "You opened a new tab and found the ocean. Lucky.",
+  "Dear reader: drink some water, look far away, breathe.",
+  "The map is on the other side. There is no other side.",
+  "Seven waves from here, something good is waiting.",
+  "Written at high tide. Hello from back then.",
+  "Do not feed the seagulls. They know what they did.",
+  "A small wish, sent by sea: may your day go gently.",
+  "Sand in everything. Worth it.",
+  "This bottle has travelled further than its author.",
+  "Note to self: the moon is doing the heavy lifting.",
+  "Low tide is just the sea taking a breath.",
+  "Found a pearl. Put it back. It looked happier there.",
+  "The crabs say hi. Sideways.",
+  "Nothing urgent. Just wanted to say hello.",
+];
+
+// paints one of the small pictures centred on a point (device pixels), above the animals
+function paintSprite(buf, rows, pal, x, y, a, flip = false) {
+  const wide = rows[0].length;
+  const i0 = Math.floor(x / R.cell) - (wide >> 1);
+  const j0 = Math.floor(y / R.cell) - (rows.length >> 1);
+  for (let r = 0; r < rows.length; r++) {
+    const j = j0 + r;
+    if (j < 0 || j >= R.rows) continue;
+    for (let q = 0; q < wide; q++) {
+      const i = i0 + q;
+      const c = pal[rows[r][flip ? wide - 1 - q : q]];
+      if (!c || i < 0 || i >= R.cols) continue;
+      const idx = j * R.cols + i;
+      const k = a * R.zone[idx];
+      if (k <= 0.02) continue;
+      paintCell(buf, idx, c, k);
+      R.occ[idx] = 32000;
+    }
+  }
+}
+
+// somewhere in the lower part of the scene (failing that, the top) clear of the text
+function clearSpot() {
+  let x = 0;
+  let y = 0;
+  for (let n = 0; n < 30; n++) {
+    x = rand(0.14, 0.86) * R.W;
+    y = (n < 20 ? rand(0.64, 0.9) : rand(0.1, 0.2)) * R.H;
+    // clear at that spot and, for what crosses the scene, at the middle of its row
+    if (!inZone(x / R.cell, y / R.cell, 1.5) && !inZone(R.cols / 2, y / R.cell, 1.5)) break;
+  }
+  return { x, y };
+}
+
+// is a point on something a few cells wide and tall?
+function onStamp(S, x, y, w, h) {
+  return Math.abs(x - S.x) < w * R.cell && Math.abs(y - S.y) < h * R.cell;
+}
+
+// the outline of a whale seen from below: u runs from the flukes (-1.3) to the nose (1)
+function inWhale(u, av) {
+  if (u > 1 || u < -1.3) return false;
+  if (u >= -1) {
+    const taper = u < 0 ? 0.32 + 0.68 * (1 + u) : 1;
+    const bw = 0.27 * Math.sqrt(1 - u * u) * taper + (u < -0.8 ? 0.03 : 0);
+    if (av < bw) return true;
+    const fin = 1 - Math.abs(u - 0.3) / 0.16;
+    if (fin > 0 && av < bw + 0.2 * fin) return true;
+  }
+  const fl = (-0.86 - u) / 0.4;
+  return fl > 0 && fl <= 1 && av < 0.3 * fl && !(fl > 0.7 && av < 0.07);
+}
+
+// some marks a frame, however short the frame: `rate` a second on average
+function sprinkle(rate, dt, fn) {
+  let n = rate * dt;
+  while (n > 0) {
+    if (n >= 1 || Math.random() < n) fn();
+    n--;
+  }
+}
+
+const SURPRISES = [
+  {
+    id: "star",
+    title: "Shooting star",
+    text: "A shooting star crossed the sky, and you made a wish on it.",
+    where: "Under an open sky, after dark.",
+    scenes: ["meadow", "reeds", "sky", "dusk", "garden"],
+    night: true,
+    start(t) {
+      const left = Math.random() < 0.5;
+      const a = left ? rand(0.12, 0.36) : Math.PI - rand(0.12, 0.36);
+      showHint("A shooting star · click to make a wish", 3400);
+      return { t0: t, until: t + 3.6, x0: (left ? rand(0.04, 0.3) : rand(0.7, 0.96)) * R.W, y0: rand(0.05, 0.2) * R.H, vx: Math.cos(a) * 22, vy: Math.sin(a) * 22, x: 0, y: 0, wished: false };
+    },
+    step(S, t, dt) {
+      const s = t - S.t0;
+      S.x = S.x0 + S.vx * s * R.cell;
+      S.y = S.y0 + S.vy * s * R.cell;
+      // a bright head, and a tail that lingers behind it
+      addFleck(S.x, S.y, STAR, 0.12, 1, 0, 0, true);
+      sprinkle(46, dt, () => addFleck(S.x, S.y, STAR, rand(0.3, 0.75), 0.75, -S.vx * 0.05, -S.vy * 0.05));
+      sprinkle(10, dt, () => addMark(S.x, S.y, pick("·.'"), STAR, rand(0.5, 0.9), 0.8, rand(-2, 2), rand(-1, 3)));
+      if (S.x < 0 || S.x > R.W || S.y > R.H) return false;
+    },
+    tap(S) {
+      if (S.wished) return false;
+      S.wished = true;
+      stat("wishes", 1);
+      sparks(S.x, S.y, 16, "*·'", STAR, 9, 0.9);
+      if (!note("event.star", true)) showHint("Wish made", 2600);
+      return true;
+    },
+  },
+  {
+    id: "rain",
+    title: "Rain shower",
+    text: "A shower passed over: rings all across the water, and everyone a little livelier.",
+    where: "Over a pond or a stream.",
+    scenes: ["pond", "lilies", "reeds", "stream"],
+    start(t) {
+      return { t0: t, until: t + rand(14, 20), rise: t + 3, seen: false };
+    },
+    step(S, t, dt, A) {
+      const s = (t - S.t0) / (S.until - S.t0);
+      const w = (weather.rain = clamp(Math.min(s / 0.15, (1 - s) / 0.2), 0, 1));
+      if (w > 0.6 && !S.seen) {
+        S.seen = true;
+        note("event.rain", true);
+      }
+      // each drop is a short streak two cells tall
+      const drop = light ? [84, 118, 164] : [170, 198, 232];
+      sprinkle(w * R.cols * 1.3, dt, () => {
+        const x = rand(0, 1.05) * R.W;
+        const y = rand(-0.08, 0.9) * R.H;
+        const life = rand(0.24, 0.4);
+        addFleck(x, y, drop, life, 0.5, -5, 34);
+        addFleck(x + 0.15 * R.cell, y - R.cell, drop, life, 0.24, -5, 34);
+      });
+      sprinkle(w * 7, dt, () => addRipple(rand(0, R.W), rand(0, R.H), { dur: 0.7, maxR: rand(1.2, 2.6), chars: "o°", color: [170, 205, 235], alpha: 0.5 }));
+      // the koi come up for it
+      if (A.id === "koi" && w > 0.5 && t > S.rise) {
+        S.rise = t + rand(1.6, 3.2);
+        const e = pick(livingOf(A));
+        if (e && !e.leap) e.leap = { t0: t, dur: 0.7, h: 0.3 };
+      }
+    },
+    end() {
+      weather.rain = 0;
+    },
+  },
+  {
+    id: "wind",
+    title: "Gust of wind",
+    text: "A gust blew through and carried everyone along with it.",
+    where: "Out in the open air.",
+    scenes: ["meadow", "garden", "sky", "dusk"],
+    start(t, A) {
+      const leafy = A.scene === "meadow" || A.scene === "garden";
+      return { t0: t, until: t + 6, dir: Math.random() < 0.5 ? 1 : -1, pushed: false, cols: leafy ? [[126, 176, 92], [196, 168, 80], ...FLOWER_COLS] : [[200, 214, 235]] };
+    },
+    step(S, t, dt) {
+      const s = (t - S.t0) / 6;
+      const w = Math.sin(Math.PI * clamp(s, 0, 1));
+      // streaks of air three cells long, and leaves and petals tumbling along
+      const air = light ? [120, 140, 170] : [200, 214, 235];
+      sprinkle(w * R.rows * 0.9, dt, () => {
+        const x = (S.dir > 0 ? rand(-0.1, 0.7) : rand(0.3, 1.1)) * R.W;
+        const y = rand(0, R.H);
+        const v = S.dir * rand(30, 44);
+        const life = rand(0.4, 0.8);
+        for (let q = 0; q < 3; q++) addFleck(x - S.dir * q * R.cell, y, air, life, 0.3 - q * 0.08, v, 0);
+      });
+      sprinkle(w * R.rows * 0.5, dt, () => addFleck((S.dir > 0 ? rand(-0.1, 0.6) : rand(0.4, 1.1)) * R.W, rand(0, R.H), pick(S.cols), rand(0.9, 1.6), 0.9, S.dir * rand(18, 30), rand(-3, 6), true));
+      if (!S.pushed && s > 0.15) {
+        S.pushed = true;
+        note("event.wind", true);
+        for (const e of entities) if (!e.leaving) e.push = { dx: S.dir, dy: rand(-0.2, 0.2), until: t + rand(2.2, 3.4), power: 2.4 };
+      }
+    },
+  },
+  {
+    id: "whale",
+    title: "Whale shadow",
+    text: "Something very large passed overhead.",
+    where: "In deep water.",
+    scenes: ["deep", "reef"],
+    start(t) {
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const W = clamp(R.cols / 3.2, 26, 56); // half its length, in cells
+      return { t0: t, until: t + 30, dir, W, x: dir > 0 ? -W : R.cols + W, y: rand(0.3, 0.72) * R.rows, seen: false };
+    },
+    step(S, t, dt) {
+      S.x += ((S.dir * (R.cols + S.W * 2.4)) / 18) * dt;
+      if (!S.seen && (S.dir > 0 ? S.x > R.cols * 0.3 : S.x < R.cols * 0.7)) {
+        S.seen = true;
+        note("event.whale", true);
+      }
+      // the jellyfish under it light up
+      for (const e of entities) {
+        if (e.A.id !== "jellyfish" || e.leaving || (e.glowAge != null && e.glowAge < 3.5)) continue;
+        if (Math.abs(e.x / R.cell - S.x) < S.W * 0.9 && Math.abs(e.y / R.cell - S.y) < S.W * 0.28) e.glowAge = 0;
+      }
+      if (S.dir > 0 ? S.x > R.cols + S.W * 1.4 : S.x < -S.W * 1.4) return false;
+    },
+    shade(S, buf) {
+      const W = S.W;
+      const i0 = clamp(Math.floor(S.x - W * 1.35), 0, R.cols - 1);
+      const i1 = clamp(Math.ceil(S.x + W * 1.35), 0, R.cols - 1);
+      const j0 = clamp(Math.floor(S.y - W * 0.5), 0, R.rows - 1);
+      const j1 = clamp(Math.ceil(S.y + W * 0.5), 0, R.rows - 1);
+      const c = light ? [70, 96, 130] : [0, 4, 12];
+      const a = light ? 0.26 : 0.46;
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const u = ((i + 0.5 - S.x) * S.dir) / W;
+          // the tail sways as it swims
+          const v = (j + 0.5 - S.y) / W + 0.035 * Math.sin(simTime * 0.9 + u * 2.5) * (1 - u);
+          if (inWhale(u, Math.abs(v))) tintCell(buf, j * R.cols + i, c, a);
+        }
+      }
+    },
+  },
+  {
+    id: "boat",
+    title: "Paper boat",
+    text: "A paper boat drifted by, and you sent it on its way.",
+    where: "On a stream or a pond.",
+    scenes: ["stream", "pond"],
+    start(t) {
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      showHint("A paper boat · click to nudge it", 3600);
+      const c = pick(BOAT_PAPERS);
+      const pal = { L: mix(c, [255, 255, 255], 0.4), M: c, m: mix(c, [0, 0, 0], 0.1), d: mix(c, [0, 0, 0], 0.26) };
+      return { t0: t, until: t + 90, dir, pal, x: dir > 0 ? -6 * R.cell : R.W + 6 * R.cell, y: clearSpot().y, kx: 0, ky: 0, wake: 0, nose: t + rand(5, 9), fish: null };
+    },
+    step(S, t, dt, A) {
+      const cell = R.cell;
+      S.x += (S.dir * 2.4 + S.kx) * cell * dt;
+      S.y = clamp(S.y + S.ky * cell * dt, 0.08 * R.H, 0.92 * R.H);
+      S.kx *= Math.pow(0.3, dt);
+      S.ky *= Math.pow(0.3, dt);
+      if (t > S.wake) {
+        S.wake = t + 0.9;
+        addMark(S.x - S.dir * 6 * cell, S.y + 2 * cell, "~", [190, 214, 236], 1.6, 0.6, -S.dir * 0.8, 0);
+        addFleck(S.x - S.dir * 5 * cell, S.y + 3 * cell, light ? [150, 176, 200] : [200, 222, 240], 1.2, 0.22, -S.dir * 0.8, 0);
+      }
+      // now and then a fish comes over and noses it along
+      const F = S.fish;
+      if (F) {
+        if (!F.seek || F.seek !== S.seek || F.leaving) S.fish = null;
+        else {
+          S.seek.x = S.x - S.dir * 5 * cell;
+          S.seek.y = S.y + cell;
+          if (S.seek.there) {
+            S.kx += Math.cos(F.heading) * 5;
+            S.ky += Math.sin(F.heading) * 2;
+            addRipple(S.seek.x, S.seek.y, { dur: 0.6, maxR: 2.4, chars: "°", color: [190, 214, 236], alpha: 0.6 });
+            F.seek = null;
+            S.fish = null;
+          }
+        }
+      } else if (t > S.nose) {
+        S.nose = t + rand(7, 12);
+        const e = nearest(A, S.x, S.y, 1, (o) => !o.seek && !o.leap)[0];
+        if (e && Math.hypot(e.x - S.x, e.y - S.y) < 45 * cell) {
+          S.seek = e.seek = { x: S.x, y: S.y, until: t + 6, cells: 10, near: 3.5 };
+          S.fish = e;
+        }
+      }
+      if (S.x < -8 * cell || S.x > R.W + 8 * cell) return false;
+    },
+    paint(S, buf) {
+      const bob = Math.sin(simTime * 1.4) > 0.6 ? R.cell : 0;
+      paintSprite(buf, BOAT, S.pal, S.x, S.y - bob, clamp((S.until - simTime) / 2, 0, 1), S.dir < 0);
+    },
+    tap(S, x, y) {
+      if (!onStamp(S, x, y, 6.5, 5)) return false;
+      const d = Math.hypot(S.x - x, S.y - y) || 1;
+      // away from the click, and always a little further on its way
+      S.kx += ((S.x - x) / d) * 6 + S.dir * 4;
+      S.ky += ((S.y - y) / d) * 4;
+      addRipple(x, y, { dur: 0.7, maxR: 3.5, chars: "o°", color: [190, 214, 236] });
+      note("event.boat", true);
+      return true;
+    },
+    end(S) {
+      if (S.fish && S.fish.seek === S.seek) S.fish.seek = null;
+    },
+  },
+  {
+    id: "bottle",
+    title: "Message in a bottle",
+    text: "A bottle turned up with a note inside, and you read it.",
+    where: "By the sea.",
+    scenes: ["sand", "reef"],
+    start(t, A) {
+      const { x, y } = clearSpot();
+      if (A.scene === "sand") addRipple(x, y, { dur: 1.1, maxR: 6, chars: "~.", color: [200, 224, 240], alpha: 0.6 });
+      showHint("A bottle has turned up · click to open it", 3600);
+      return { t0: t, until: t + 50, x, y, vx: A.scene === "sand" ? 0 : (Math.random() < 0.5 ? -1 : 1) * 0.7, opened: 0 };
+    },
+    step(S, t, dt) {
+      S.x += S.vx * R.cell * dt;
+      if (S.opened && t > S.opened + 0.7) return false;
+    },
+    paint(S, buf) {
+      const a = S.opened ? 1 - (simTime - S.opened) / 0.7 : Math.min(1, (simTime - S.t0) / 1.2, (S.until - simTime) / 2);
+      const bob = S.vx && Math.sin(simTime * 1.1) > 0.5 ? R.cell : 0;
+      paintSprite(buf, BOTTLE, BOTTLE_PAL, S.x, S.y - bob, clamp(a, 0, 1), S.vx < 0);
+    },
+    tap(S, x, y) {
+      if (S.opened || !onStamp(S, x, y, 6.5, 3.5)) return false;
+      S.opened = simTime;
+      stat("bottles", 1);
+      sparks(S.x, S.y, 10, "·'*", PAPER, 6, 0.8);
+      note("event.bottle", true);
+      // the note itself goes on the quiet line, and stays long enough to read
+      showHint(`“${pick(BOTTLE_LINES)}”`, 8000);
+      return true;
+    },
+  },
+  {
+    id: "glow",
+    title: "Fireflies after dark",
+    text: "Fireflies drifted in once it was dark.",
+    where: "In the grass or by the pond, after dark.",
+    scenes: ["meadow", "garden", "reeds", "lilies"],
+    night: true,
+    start(t) {
+      const guests = [];
+      for (let n = 0; n < 6; n++) {
+        const e = addGuest(ANIMAL_BY_ID.fireflies, 1, rand(0.15, 0.9), rand(0, 2.5));
+        e.x = rand(0.05, 0.95) * R.W;
+        guests.push(e);
+      }
+      return { t0: t, until: t + rand(60, 90), guests, seen: false };
+    },
+    step(S, t) {
+      if (!S.seen && t > S.t0 + 3) {
+        S.seen = true;
+        note("event.glow", true);
+      }
+    },
+    end(S) {
+      for (const g of S.guests) g.leaving = true;
+    },
+  },
+];
+const SURPRISE_BY_ID = Object.fromEntries(SURPRISES.map((S) => [S.id, S]));
+
+// what could happen here and now, with how likely each is
+function surpriseOptions() {
+  const scene = ANIMAL_BY_ID[current].scene;
+  const night = mood.night > 0.5;
+  const opts = [];
+  if (GUESTS[scene]) opts.push(["visit", 3]);
+  for (const S of SURPRISES) if (S.scenes.includes(scene) && (!S.night || night)) opts.push([S.id, S.id === "glow" ? 3 : 2]);
+  if (!entities.some((e) => e.rare && !e.leaving)) opts.push(["rare", 1]);
+  return opts;
+}
+
+function pickSurprise() {
+  const all = surpriseOptions();
+  // not the same thing twice running, where there is a choice; where there is
+  // none (a daytime sky has only the wind), sit out every other turn
+  const fresh = all.filter(([id]) => id !== surprise.last);
+  if (!fresh.length && Math.random() < 0.5) return "";
+  const opts = fresh.length ? fresh : all;
+  let r = Math.random() * opts.reduce((s, o) => s + o[1], 0);
+  for (const [id, w] of opts) if ((r -= w) <= 0) return id;
+  return opts.length ? opts[0][0] : "";
+}
+
+// begins one by name ("visit", "rare", or an id from SURPRISES); false if it cannot happen here
+function startSurprise(id, t = simTime) {
+  if (!surpriseOptions().some((o) => o[0] === id)) return false;
+  endSurprise();
+  surprise.last = id;
+  if (id === "rare") {
+    addRare();
+    return true;
+  }
+  const def = id === "visit" ? VISIT : SURPRISE_BY_ID[id];
+  const S = def.start(t, ANIMAL_BY_ID[current]);
+  S.def = def;
+  surprise.now = S;
+  return true;
+}
+
+function endSurprise(switching = false) {
+  const S = surprise.now;
+  surprise.now = null;
+  surprise.at = simTime + rand(40, 90);
+  if (S && S.def.end) S.def.end(S, switching);
+}
+
+// another animal was picked: nothing of the last scene's carries over
+function resetSurprises() {
+  endSurprise(true);
+  weather.rain = 0;
+  surprise.last = "";
+  surprise.at = simTime + rand(12, 25);
+}
+
+// The rare kind of the animal on show. In a tab that has just opened, one of
+// the residents simply is it; later, one leaves and the rare one comes in.
+function addRare(opening = false) {
+  const A = ANIMAL_BY_ID[current];
+  const live = livingOf(A);
+  if (!live.length || live.some((e) => e.rare)) return;
+  if (opening) {
+    makeRare(pick(live));
+    return;
+  }
+  const idle = live.filter((e) => !e.perch && !e.hunt && !e.ride && !e.slot);
+  pick(idle.length ? idle : live).leaving = true;
+  const zr = A.zRange || [0, 1];
+  entities.push(makeEntity(A, { rare: true, x: (Math.random() < 0.5 ? rand(0.03, 0.12) : rand(0.88, 0.97)) * R.W, y: rand(0.2, 0.85) * R.H, z: lerp(zr[0], zr[1], rand(0.5, 1)), fade: -0.3 }));
+}
+
+// you clicked the rare one
+function foundRare(e) {
+  sparks(e.x, e.y, 16, "*·'+", [255, 236, 150], 9, 1);
+  addRipple(e.x, e.y, { dur: 1, maxR: 6, chars: "*", color: [255, 236, 150] });
+  note(`${e.A.id}.rare`, true);
+}
+
+// a soft rainbow colour, for the comb jelly
+function rainbow(h) {
+  const a = h * TAU;
+  return [150 + 105 * Math.cos(a), 150 + 105 * Math.cos(a - TAU / 3), 150 + 105 * Math.cos(a + TAU / 3)];
+}
+
+// a click goes to whatever is passing first; true if that used it up
+function surpriseTap(x, y) {
+  const S = surprise.now;
+  return !!(S && S.def.tap && S.def.tap(S, x, y));
+}
+
+function stepSurprises(t, dt) {
+  const on = surprisesOn();
+  for (const e of entities) {
+    if (!e.rare || e.leaving) continue;
+    if (e.A.rare.shimmer) {
+      e.pal.bell = rainbow(t * 0.16 + e.seed);
+      e.pal.arm = rainbow(t * 0.16 + e.seed + 0.3);
+    }
+    // a glint now and then gives it away
+    if (on && e.fade > 0.5 && t > (e.glintAt || 0)) {
+      e.glintAt = t + rand(0.5, 1.2);
+      const r = e.A.radius * scaleFor(e) * R.cell * 0.7;
+      addMark(e.x + rand(-r, r), e.y + rand(-r, r), pick("·*'"), [255, 240, 170], 0.7, 0.85, 0, -1.5);
+    }
+  }
+  if (!on) {
+    if (surprise.now) endSurprise();
+    weather.rain = 0;
+    return;
+  }
+  const S = surprise.now;
+  if (S) {
+    if (t > S.until || S.def.step(S, t, dt, ANIMAL_BY_ID[current]) === false) endSurprise();
+    return;
+  }
+  if (t < surprise.at) return;
+  const id = pickSurprise();
+  if (id) startSurprise(id, t);
+  else surprise.at = t + rand(40, 90);
+}
+
+function shadeSurprises(buf) {
+  const S = surprise.now;
+  if (S && S.def.shade) S.def.shade(S, buf);
+}
+
+// what floats on top of the scene: rain, leaves, a boat, a bottle
+function paintSurprises(buf) {
+  paintMarks(buf);
+  const S = surprise.now;
+  if (S && S.def.paint) S.def.paint(S, buf);
 }
 
 /* ---------- simulation ---------- */
@@ -2641,10 +4614,14 @@ function step(dt) {
   for (let i = foods.length - 1; i >= 0; i--) if (foods[i].age > foods[i].life || foods[i].eaten) foods.splice(i, 1);
 
   stepProps(dt);
+  stepPress(dt);
+  stepMarks(dt);
+  stepSurprises(t, dt);
 
   for (const r of ripples) r.age += dt;
   for (let i = ripples.length - 1; i >= 0; i--) if (ripples[i].age > ripples[i].dur) ripples.splice(i, 1);
 
+  const wary = surprise.now && surprise.now.wary ? surprise.now : null;
   for (const e of all) {
     const A = e.A;
     const tune = settings.tune[A.id];
@@ -2668,7 +4645,7 @@ function step(dt) {
 
     // where does it want to go?
     if (A.mode === "flow") {
-      e.target = dirRad + e.baseOff * Math.PI * tune.spread * 0.35 + (A.wobble ? A.wobble(e, t) * (0.4 + settings.sway * 1.2) : 0);
+      e.target = (e.course ?? dirRad) + e.baseOff * Math.PI * tune.spread * 0.35 + (A.wobble ? A.wobble(e, t) * (0.4 + settings.sway * 1.2) : 0);
     } else if (A.mode === "school") {
       e.target = schoolHeading(e, A, dirRad, tune, t, k);
     } else if (t >= e.retargetAt) {
@@ -2682,8 +4659,10 @@ function step(dt) {
     let turnMul = 1;
     let crowd = 1.6;
 
-    // something a click gave it to do takes over the steering
-    const act = A.behave && !e.bokeh && !e.leaving ? A.behave(e, t, dt, k) : null;
+    // something a click, a drag or a hold gave it to do takes over the steering:
+    // what its own species does first, then what all of them can do
+    let act = null;
+    if (!e.bokeh && !e.leaving) act = (A.behave && A.behave(e, t, dt, k)) || sharedAct(e, t, dt, k);
     if (act === "placed") {
       e.boost = 1; // it set its own position this frame
       continue;
@@ -2727,6 +4706,7 @@ function step(dt) {
         if (bestD < (1.3 * k + 0.8) * R.cell && best.age > 0.4 && t >= (e.nextBite || 0)) {
           best.eaten = true;
           e.nextBite = t + rand(0.5, 0.9);
+          if (!e.guest && livingOf(A).filter((o) => Math.hypot(o.x - best.x, o.y - best.y) < 16 * k * R.cell).length >= quorum(A, 6)) note("koi.goal", true);
           addRipple(best.x, best.y, { dur: 0.7, maxR: 2.5, chars: "°", color: [170, 200, 230] });
           e.retargetAt = t + rand(0.4, 1.4);
         }
@@ -2759,6 +4739,23 @@ function step(dt) {
         dy += (py / d) * w;
         boost *= 1 + (1 - d / lim) * 0.9;
         turnMul *= 1.8;
+      }
+    }
+    // a visitor the residents are wary of gets a wide berth
+    if (wary && !act && !e.guest && !e.bokeh) {
+      for (const g of wary.guests) {
+        const px = e.x - g.x;
+        const py = e.y - g.y;
+        const d = Math.hypot(px, py);
+        const lim = reach + wary.wary * scaleFor(g) * R.cell;
+        if (d > 0 && d < lim) {
+          const w = (1 - d / lim) * 3;
+          dx += (px / d) * w;
+          dy += (py / d) * w;
+          boost *= 1 + (1 - d / lim) * 0.8;
+          turnMul *= 1.8;
+          wary.brushed = true;
+        }
       }
     }
     e.boost = boost;
@@ -2806,9 +4803,49 @@ function step(dt) {
 }
 
 function stepProps(dt) {
+  // minnows: the head of the school runs along the drawn line, waits at its end
+  // while the line is still being drawn, and lets go a moment after
+  const Lr = school.lure;
+  if (Lr) {
+    const end = Lr.g.path.length - 1;
+    Lr.pos = Math.min(end, Lr.pos + 12 * dt);
+    if (Lr.g.live || Lr.pos < end) Lr.done = 0;
+    else if ((Lr.done += dt) > 1.4) school.lure = null;
+  }
   for (const p of props) {
     p.age += dt;
-    if (p.type !== "fly" || p.frozen || p.caught) continue;
+    if (p.type === "wave") stepWave(p);
+    else if (p.type === "castle") stepCastle(p);
+    if (p.bug) {
+      // a dragonfly a frog is after stands in for the fly; caught, it goes with the tongue
+      if (p.caught) {
+        p.bug.x = p.x;
+        p.bug.y = p.y;
+        p.bug.leaving = true;
+        p.bug.fade = Math.min(p.bug.fade, 0.6);
+      } else {
+        p.x = p.bug.x;
+        p.y = p.bug.y;
+        if (p.bug.leaving) p.life = 0;
+      }
+      continue;
+    }
+    if (p.type !== "fly" || p.caught) continue;
+    if (p.held) {
+      // keep-away: the fly is on the pointer, and more frogs join the chase as it goes on
+      p.x = press.x + Math.sin(p.age * 13.7) * 0.6 * R.cell;
+      p.y = press.y + Math.cos(p.age * 11.3) * 0.5 * R.cell;
+      if (simTime - p.t0 >= 15) note("frogs.goal", true);
+      if (simTime > p.more) {
+        p.more = simTime + 4;
+        const A = ANIMAL_BY_ID.frogs;
+        if (livingOf(A).filter((e) => e.hunt && e.hunt.fly === p).length < 5) {
+          for (const e of nearest(A, p.x, p.y, 1, (o) => !o.hunt)) e.hunt = { fly: p, state: "stalk", close: false };
+        }
+      }
+      continue;
+    }
+    if (p.frozen) continue;
     // a fly buzzes in loops around a slowly wandering spot
     p.ax += (vnoise(p.age * 0.3, 1, p.seed) - 0.5) * 6 * R.cell * dt;
     p.ay += (vnoise(p.age * 0.3, 2, p.seed) - 0.5) * 6 * R.cell * dt;
@@ -2976,7 +5013,10 @@ function render(dt) {
   glyphs.length = 0;
   lastStyle = "";
 
+  shadeWaves(buf);
+  shadeSurprises(buf);
   drawFlowers(buf);
+  drawCastles(buf);
   const sorted = entities.slice().sort((a, b) => a.z + (a.lift || 0) - b.z - (b.lift || 0));
   for (let n = 0; n < sorted.length; n++) {
     rasterize(sorted[n], n, buf, false);
@@ -2985,6 +5025,7 @@ function render(dt) {
   drawTongues(buf);
   drawFood(buf);
   drawOver(buf);
+  paintSurprises(buf);
   if (light) castShadows(buf);
 
   R.loCtx.putImageData(R.img, 0, 0);
@@ -3025,7 +5066,10 @@ function render(dt) {
   }
 
   drawFlies(half);
+  drawWaves(half);
   drawRipples(half);
+  drawMarks(half);
+  drawCharge(half);
 
   // out-of-focus foreground animals
   bctx.clearRect(0, 0, R.W, R.H);
@@ -3079,12 +5123,12 @@ const FLOWER_LEAF = [96, 164, 72];
 const FLOWER_EYE = [236, 182, 56];
 const FLOWER_EYE_DARK = [150, 92, 40];
 function drawFlowers(buf) {
-  const s = Math.max(0.7, settings.size);
   const occ = R.occ;
   for (const f of props) {
     if (f.type !== "flower") continue;
     const a = 1 - smoothstep(f.life - 3, f.life, f.age);
     if (a <= 0.02) continue;
+    const s = Math.max(0.7, settings.size) * f.size;
     const head = 3.4 * s * smoothstep(0.25, 0.65, f.age) * (1 - 0.25 * (1 - a));
     const stem = 8 * s * smoothstep(0, 0.35, f.age);
     const cx = f.x / R.cell;
@@ -3112,6 +5156,147 @@ function drawFlowers(buf) {
           }
         } else if (dy > 0 && dy < stem && Math.abs(dx) < 0.55) c = FLOWER_STEM;
         else if (stem > 3 && ell(dx, dy, f.side * 1.4, stem * 0.6, 1.5, 0.65) < 1) c = FLOWER_LEAF;
+        if (!c) continue;
+        const idx = j * R.cols + i;
+        paintCell(buf, idx, k === 1 ? c : [c[0] * k, c[1] * k, c[2] * k], a);
+        if (occ[idx] < 0) occ[idx] = 0;
+      }
+    }
+  }
+}
+
+// blend a colour into one cell without making it cast a shadow (water, shade)
+function tintCell(buf, idx, c, a) {
+  const p = buf[idx];
+  buf[idx] = pack(lerp(p & 255, c[0], a), lerp((p >>> 8) & 255, c[1], a), lerp((p >>> 16) & 255, c[2], a));
+}
+
+// crabs: the front of a wave runs up the beach, lingers and slides back; each
+// crab it reaches ducks into the sand until it has gone
+function stepWave(p) {
+  const s = p.age / p.life;
+  p.front = p.run * (s < 0.5 ? 1 - sq(1 - s / 0.5) : 1 - 0.45 * smoothstep(0.6, 1, s));
+  p.high = Math.max(p.high || 0, p.front);
+  if (s > 0.6) return;
+  for (const e of livingOf(ANIMAL_BY_ID.crabs)) {
+    if (p.wet.has(e)) continue;
+    const ax = e.x - p.x;
+    const ay = e.y - p.y;
+    const across = (-ax * p.dy + ay * p.dx) / p.span;
+    const along = ax * p.dx + ay * p.dy;
+    if (Math.abs(across) > 1 || along < 0 || along > p.front * (1 - 0.3 * across * across)) continue;
+    p.wet.add(e);
+    e.seek = e.scare = null;
+    if (!e.digAt || simTime > e.digUntil) e.digAt = simTime;
+    e.digUntil = simTime + rand(1.6, 2.6);
+  }
+}
+
+// the water of a wave, and the damp sand it leaves as it slides back
+const WAVE_WATER = [120, 176, 206];
+const WAVE_FOAM = [236, 244, 250];
+function shadeWaves(buf) {
+  for (const p of props) {
+    if (p.type !== "wave" || !p.high) continue;
+    const fade = Math.min(1, p.age / 0.3) * (1 - smoothstep(0.75, 1, p.age / p.life));
+    if (fade <= 0.02) continue;
+    const ex = p.x + p.dx * p.high;
+    const ey = p.y + p.dy * p.high;
+    const i0 = clamp(Math.floor((Math.min(p.x, ex) - p.span) / R.cell), 0, R.cols - 1);
+    const i1 = clamp(Math.ceil((Math.max(p.x, ex) + p.span) / R.cell), 0, R.cols - 1);
+    const j0 = clamp(Math.floor((Math.min(p.y, ey) - p.span) / R.cell), 0, R.rows - 1);
+    const j1 = clamp(Math.ceil((Math.max(p.y, ey) + p.span) / R.cell), 0, R.rows - 1);
+    for (let j = j0; j <= j1; j++) {
+      const ay = (j + 0.5) * R.cell - p.y;
+      for (let i = i0; i <= i1; i++) {
+        const ax = (i + 0.5) * R.cell - p.x;
+        const across = (-ax * p.dy + ay * p.dx) / p.span;
+        if (Math.abs(across) >= 1) continue;
+        const along = ax * p.dx + ay * p.dy;
+        const shape = 1 - 0.3 * across * across;
+        if (along < 0 || along > p.high * shape) continue;
+        const wet = along <= p.front * shape;
+        // thins out towards the two ends of the front
+        tintCell(buf, j * R.cols + i, wet ? WAVE_WATER : CRAB_SAND_WET, (wet ? 0.36 : 0.16) * fade * Math.min(1, (1 - across * across) * 3));
+      }
+    }
+  }
+}
+
+// the foam along the front of a wave
+function drawWaves(half) {
+  for (const p of props) {
+    if (p.type !== "wave") continue;
+    const fade = Math.min(1, p.age / 0.3) * (1 - smoothstep(0.7, 1, p.age / p.life));
+    if (fade <= 0.03) continue;
+    const n = Math.ceil((p.span * 2) / R.cell);
+    for (let q = 0; q <= n; q++) {
+      const w = (q / n) * 2 - 1; // -1..1 along the front
+      const reach = p.front * (1 - 0.3 * w * w) + Math.sin(q * 0.7 + p.age * 3) * 0.7 * R.cell;
+      for (let row = 0; row < 3; row++) {
+        const d = reach - row * 1.1 * R.cell;
+        if (d < 0) break;
+        const i = Math.floor((p.x + p.dx * d - p.dy * w * p.span) / R.cell);
+        const j = Math.floor((p.y + p.dy * d + p.dx * w * p.span) / R.cell);
+        if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+        setStyle(ink(WAVE_FOAM[0], WAVE_FOAM[1], WAVE_FOAM[2], fade * Math.sqrt(1 - w * w) * (row ? 0.45 : 0.95)));
+        ctx.fillText(row === 0 ? "~" : row === 1 ? (q & 1 ? "-" : "~") : ".", i * R.cell + half, j * R.cell + half);
+      }
+    }
+  }
+}
+
+// crabs: five of them standing round one sandcastle is a party
+function stepCastle(p) {
+  let n = 0;
+  for (const e of entities) if (e.seek && e.seek.castle === p && e.seek.there) n++;
+  if (n >= quorum(ANIMAL_BY_ID.crabs, 5)) note("crabs.goal", true);
+}
+
+// a sandcastle rises out of the beach, stands a while, then slumps and crumbles:
+// a wall with a gate, a tower at each end, a keep with a flag
+const CASTLE_FLAG = [226, 72, 64];
+const CASTLE_POLE = [96, 76, 56];
+function drawCastles(buf) {
+  const occ = R.occ;
+  const main = light ? CRAB_SAND_DARK : CRAB_SAND;
+  const shade = light ? CRAB_SAND_WET : CRAB_SAND_DARK;
+  for (const p of props) {
+    if (p.type !== "castle") continue;
+    const a = 1 - smoothstep(p.life - 3, p.life, p.age);
+    if (a <= 0.02) continue;
+    const s = p.size * Math.max(0.7, settings.size);
+    const g = smoothstep(0, 1.1, p.age) * (0.5 + 0.5 * a);
+    const wall = 3.2 * s * g;
+    const tower = 5 * s * g;
+    const keep = 6.4 * s * g;
+    const cx = p.x / R.cell;
+    const cy = p.y / R.cell;
+    const i0 = Math.max(0, Math.floor(cx - 7.5 * s));
+    const i1 = Math.min(R.cols - 1, Math.ceil(cx + 7.5 * s));
+    const j0 = Math.max(0, Math.floor(cy - keep - 4));
+    const j1 = Math.min(R.rows - 1, Math.ceil(cy + 3 * s));
+    for (let j = j0; j <= j1; j++) {
+      const up = cy - (j + 0.5);
+      for (let i = i0; i <= i1; i++) {
+        const dx = i + 0.5 - cx;
+        const ax = Math.abs(dx);
+        // battlements: every other cell of a top row is a gap
+        const gap = (top) => up > top - 1 && (i & 1) === 1;
+        let c = null;
+        let k = 1.08 - 0.14 * (dx / (5 * s)); // lit from the left
+        if (g > 0.9 && ax < 0.5 && up >= keep && up < keep + 3) c = CASTLE_POLE;
+        else if (g > 0.9 && dx >= 0.5 && dx < 2.5 && up >= keep + 1 && up < keep + 3) c = CASTLE_FLAG;
+        else if (up >= 0 && ax < 0.9 * s && up < 1.9 * s * g) c = CRAB_SAND_WET; // the gate
+        else if (up >= 0 && ax < 1.8 * s && up < keep) c = gap(keep) ? null : main;
+        else if (up >= 0 && Math.abs(ax - 4.6 * s) < 1.5 * s && up < tower) c = gap(tower) ? null : main;
+        else if (up >= 0 && ax < 4.6 * s && up < wall) {
+          c = gap(wall) ? null : shade;
+          k += 0.1;
+        } else if (ell(dx, -up, 0, 0.4 * s, 7.2 * s, 2.4 * s) < 1) {
+          c = hash2(i, j, p.seed) > 0.8 ? shade : main; // the heap it stands on
+          k = 1;
+        }
         if (!c) continue;
         const idx = j * R.cols + i;
         paintCell(buf, idx, k === 1 ? c : [c[0] * k, c[1] * k, c[2] * k], a);
@@ -3150,7 +5335,7 @@ function drawTongues(buf) {
 const FLY = [214, 220, 200];
 function drawFlies(half) {
   for (const p of props) {
-    if (p.type !== "fly") continue;
+    if (p.type !== "fly" || p.bug) continue;
     const a = clamp(p.age / 0.2, 0, 1) * clamp(p.life - p.age, 0, 1);
     if (a <= 0.02) continue;
     const i = Math.floor(p.x / R.cell);
@@ -3724,6 +5909,7 @@ const pct = (v) => `${Math.round(v * 100)}%`;
 const bearing = (v) => `${"↑↗→↘↓↙←↖"[Math.round(v / 45) % 8]} ${v | 0}°`;
 
 const BATTERY_NOTE = "On battery: 30 fps, no foreground blur or drifting particles.";
+const SURPRISES_NOTE = "Visitors, rare animals and weather turn up now and then.";
 
 const CONTROLS = [
   { section: "You" },
@@ -3749,7 +5935,10 @@ const CONTROLS = [
   { key: "direction", label: "Direction", type: "range", min: 0, max: 359, step: 1, tune: true, fmt: bearing, note: "Where they head. Kept for each animal." },
   { key: "spread", label: "Spread", type: "range", min: 0, max: 1, step: 0.01, tune: true, fmt: pct, note: "How far each one strays from that direction." },
   { key: "sway", label: "Sway", type: "range", min: 0, max: 1, step: 0.01, fmt: pct, note: "How much they wobble as they go." },
+  { section: "Play" },
   { key: "reach", label: "Click reach", type: "range", min: 80, max: 480, step: 10, fmt: (v) => `${v | 0}px`, note: "How far from a click the animals react." },
+  { key: "surprises", label: "Surprises", type: "switch", note: SURPRISES_NOTE },
+  { key: "notes", label: "Field notes", type: "switch", note: "A journal of what you have tried and found. Press J to open it." },
   { section: "Look" },
   {
     key: "theme",
@@ -3790,7 +5979,7 @@ function defaultFor(c) {
 }
 
 // settings that Reset leaves alone: they are yours, not tweaks
-const KEEP_ON_RESET = ["name", "clock24", "shortcuts", "sites", "mySites", "animal", "random", "still"];
+const KEEP_ON_RESET = ["name", "clock24", "shortcuts", "sites", "mySites", "animal", "random", "still", "surprises", "notes"];
 
 const controlEls = {};
 
@@ -3809,7 +5998,8 @@ function setValue(c, v) {
 
 function onSettingChanged(key) {
   if (key === "density" || key === "bokeh" || key === "batterySaver" || key === "size") syncPopulation();
-  if (key === "batterySaver") syncPowerNote();
+  if (key === "batterySaver" || key === "surprises") syncPowerNote();
+  if (key === "notes") syncNotesButton();
   if (key === "random") syncTopButtons();
   if (key === "cell") {
     resize();
@@ -4137,6 +6327,12 @@ function syncPowerNote() {
   const active = savingPower();
   el.textContent = active ? "Active now: running on battery." : BATTERY_NOTE;
   el.classList.toggle("live", active);
+  // the Surprises switch says so when reduced motion is holding them back
+  const sur = controlEls.surprises && controlEls.surprises.note;
+  if (!sur) return;
+  const held = settings.surprises && reducedMotion.matches;
+  sur.textContent = held ? "Paused: your system asks for reduced motion." : SURPRISES_NOTE;
+  sur.classList.toggle("live", held);
 }
 
 function paintSwitch(c) {
@@ -4530,15 +6726,20 @@ function setupTips() {
   });
 }
 
+// the help or the field notes: a modal is up, and the keys belong to it
 function helpOpen() {
-  return $("help").open;
+  return $("help").open || $("notes").open;
 }
 
 function openHelp() {
   const dlg = $("help");
   if (dlg.open) return;
+  closeNotes();
   const A = ANIMAL_BY_ID[current];
   $("helpTap").textContent = A.tapHelp;
+  $("helpPoke").textContent = A.help.poke;
+  $("helpDrag").textContent = A.help.drag;
+  $("helpHold").textContent = A.help.hold;
   $("helpAnimal").textContent = A.label;
   const shy = ANIMALS.filter((a) => a.hoverShy).map((a) => a.id); // ids are the plural names
   const names = `${shy.slice(0, -1).join(", ")} and ${shy.at(-1)}`;
@@ -4571,13 +6772,19 @@ function setupHelp() {
   dlg.addEventListener("click", (ev) => {
     if (ev.target === dlg) closeHelp();
   });
-  // every animal's answer to a click, behind a fold
+  // every animal's answer to a click, a click on it, a drag and a hold, behind a fold
   const all = $("helpAll");
   for (const A of ANIMALS) {
     const dt = document.createElement("dt");
     dt.textContent = A.label;
     const dd = document.createElement("dd");
-    dd.textContent = A.tapHelp;
+    for (const [name, text] of [["Click", A.tapHelp], ["Click it", A.help.poke], ["Drag", A.help.drag], ["Hold", A.help.hold]]) {
+      const row = document.createElement("div");
+      const b = document.createElement("b");
+      b.textContent = `${name}: `;
+      row.append(b, text);
+      dd.append(row);
+    }
     all.append(dt, dd);
   }
   $("welcomeTips").addEventListener("click", openHelp);
@@ -4586,6 +6793,129 @@ function setupHelp() {
     openTweaks("tw-name");
   });
   $("welcomeClose").addEventListener("click", dismissWelcome);
+}
+
+/* ---------- field notes: the journal ---------- */
+
+const NOTE_TAGS = { goal: "challenge", rare: "rare", meet: "visitor" };
+
+function syncNotesButton() {
+  const btn = $("notesToggle");
+  if (!btn) return;
+  btn.hidden = !settings.notes;
+  btn.classList.toggle("fresh", freshNotes.size > 0);
+  btn.dataset.tip = `Field notes (J) · ${foundCount()} of ${allNotes().length}`;
+}
+
+// fills the journal: the animal on show first (or the group of `focusId`,
+// opened), the others folded, then the surprises and the tallies
+function renderNotes(focusId) {
+  const all = allNotes();
+  const total = foundCount();
+  const make = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  };
+  $("notesCount").textContent = `${total} of ${all.length}`;
+  $("notesBar").style.width = `${(total / all.length) * 100}%`;
+  const body = $("notesBody");
+  const wasOpen = new Set([...body.querySelectorAll("details[open]")].map((d) => d.dataset.group));
+  const first = !body.childElementCount;
+  body.textContent = "";
+  const focus = focusId && NOTE_BY_ID[focusId] ? NOTE_BY_ID[focusId].group : "";
+  const groups = [current, ...ANIMALS.map((A) => A.id).filter((id) => id !== current), "events"];
+  for (const gid of groups) {
+    const items = all.filter((N) => N.group === gid);
+    const got = items.filter((N) => journal.found[N.id]).length;
+    const det = make("details", `notes-group${got === items.length ? " done" : ""}`);
+    det.dataset.group = gid;
+    det.open = gid === focus || (focusId || first ? gid === current && !focus : wasOpen.has(gid));
+    const sum = make("summary");
+    // ids are the plural names
+    sum.append(make("span", "", gid === "events" ? "Surprises" : gid[0].toUpperCase() + gid.slice(1)), make("span", "n", `${got} of ${items.length}`));
+    const ul = make("ul", "notes-list");
+    for (const N of items) {
+      const found = !!journal.found[N.id];
+      const li = make("li", `${found ? "found" : ""}${freshNotes.has(N.id) ? " new" : ""}`);
+      if (N.id === focusId) li.id = "notesFocus";
+      const mark = make("span", "mark", found ? "✓" : "·");
+      mark.setAttribute("aria-hidden", "true");
+      const what = make("span", "what", found || !N.secret ? N.title : "???");
+      what.prepend(make("span", "sr-only", found ? "Found: " : "Not yet: "));
+      const tag = freshNotes.has(N.id) ? "new" : NOTE_TAGS[N.id.split(".")[1]];
+      if (tag) what.append(make("span", `tag${tag === "new" ? " fresh" : ""}`, tag));
+      li.append(mark, what, make("span", "text", found ? N.text : N.hint));
+      ul.append(li);
+    }
+    det.append(sum, ul);
+    body.append(det);
+  }
+  const tallies = STATS.filter(([key]) => journal.stats[key]);
+  if (tallies.length) {
+    const dl = make("dl", "keys notes-tallies");
+    for (const [key, label, fmt] of tallies) dl.append(make("dt", "", label), make("dd", "", fmt ? fmt(journal.stats[key]) : String(journal.stats[key])));
+    body.append(make("h3", "", "Tallies"), dl);
+  }
+  $("notesClear").disabled = !total && !tallies.length;
+}
+
+// focusId: an entry to open the journal at (from a "Field note" toast)
+function openNotes(focusId) {
+  const dlg = $("notes");
+  if (!settings.notes) return;
+  if (!dlg.open) {
+    closeHelp();
+    hideTip();
+    $("notesBody").textContent = "";
+    dlg.showModal();
+    dismissWelcome();
+  }
+  renderNotes(focusId);
+  $("notesClose").focus();
+  const at = $("notesFocus");
+  if (at) at.scrollIntoView({ block: "center" });
+}
+
+function closeNotes() {
+  const dlg = $("notes");
+  if (!dlg.open) return false;
+  dlg.close();
+  return true;
+}
+
+function setupNotes() {
+  const dlg = $("notes");
+  $("notesToggle").addEventListener("click", () => openNotes());
+  $("notesClose").addEventListener("click", closeNotes);
+  dlg.addEventListener("click", (ev) => {
+    if (ev.target === dlg) closeNotes();
+  });
+  // once looked at, nothing in it is new any more
+  dlg.addEventListener("close", () => {
+    freshNotes.clear();
+    syncNotesButton();
+  });
+  $("notesClear").addEventListener("click", () => {
+    const old = journal;
+    // a later epoch than any other tab's copy, so their merges don't bring the notes back
+    journal = { epoch: Date.now(), found: {}, stats: {} };
+    saveJournal();
+    closeNotes();
+    showToast(
+      "Field notes cleared",
+      "Undo",
+      () => {
+        journal = { ...old, epoch: Date.now() };
+        saveJournal();
+        syncNotesButton();
+        announce("Field notes restored");
+      },
+      { undo: true, tag: "notes" },
+    );
+  });
+  syncNotesButton();
 }
 
 const WELCOME_KEY = "asciiNewtab.welcomed";
@@ -4642,9 +6972,19 @@ function chooseAnimalForThisTab() {
   return pick(ANIMALS.filter((a) => a.id !== lastShown)).id;
 }
 
-// The "click to …" hint shows the first few times each animal appears in a
-// new tab (and whenever you pick an animal), not on every single new tab.
-function hintOnNewTab() {
+// the next thing to try with the animal on show that the journal has no record of
+function untriedAsk() {
+  const A = ANIMAL_BY_ID[current];
+  if (!settings.notes) return "";
+  const g = ["poke", "drag", "hold"].find((name) => !journal.found[`${A.id}.${name}`]);
+  return g ? A.ask[g] : "";
+}
+
+// The hint line says what a click does the first time an animal appears, then
+// suggests whichever gesture has not been tried on it yet. On a new tab
+// (`limited`) it stops after a few times, so it never nags; picking an animal
+// always gets one.
+function hintForAnimal(limited) {
   let seen = {};
   try {
     seen = JSON.parse(localStorage.getItem(HINTS_KEY) || "{}") || {};
@@ -4652,14 +6992,15 @@ function hintOnNewTab() {
     seen = {};
   }
   const n = seen[current] || 0;
-  if (n >= 3) return;
+  const ask = n > 0 ? untriedAsk() : "";
+  if (limited && n >= (ask ? 9 : 3)) return;
   seen[current] = n + 1;
   try {
     localStorage.setItem(HINTS_KEY, JSON.stringify(seen));
   } catch {
     /* best effort */
   }
-  showHint();
+  showHint(ask || undefined);
 }
 
 let hintTimer = 0;
@@ -4691,11 +7032,15 @@ async function boot() {
   applyBootCache();
   updateClock();
   await loadSettings();
+  await loadJournal();
   applyTheme();
   darkQuery.addEventListener("change", () => {
     if (settings.theme === "auto") applyTheme();
   });
-  reducedMotion.addEventListener("change", () => syncPopulation());
+  reducedMotion.addEventListener("change", () => {
+    syncPopulation();
+    syncPowerNote();
+  });
   watchBattery();
   try {
     await Promise.all([document.fonts.load('600 12px "Geist Mono"'), document.fonts.load('450 16px "Geist"')]);
@@ -4708,12 +7053,16 @@ async function boot() {
   updateMood();
   resize();
   syncPopulation(true);
+  // about one tab in ten opens with the rare kind among the residents
+  if (surprisesOn() && Math.random() < 0.1) addRare(true);
+  surprise.at = rand(12, 25);
 
   buildTweaks();
   const syncPicker = setupPicker();
   syncPicker(false);
   setupComposer();
   setupHelp();
+  setupNotes();
   setupToast();
   setupTips();
   setupTopButtons();
@@ -4724,7 +7073,7 @@ async function boot() {
   const welcomed = showWelcomeOnce();
   // a tab that opens frozen says why; otherwise, now and then, what a click does
   if (settings.still) showHint(PAUSED_HINT);
-  else if (!welcomed) hintOnNewTab();
+  else if (!welcomed) hintForAnimal(true);
 
   // pause the clock while the tab is hidden; refresh it and the top sites on return
   document.addEventListener("visibilitychange", () => {
@@ -4750,25 +7099,48 @@ async function boot() {
     redraw(); // resizing clears the canvas, so a paused scene must redraw
   });
 
-  // clicks on empty space feed or startle the animals
+  // A press on empty space plays with the animals. What it turns into (a
+  // click, a click on an animal, a drag, a hold) is settled by pressMove,
+  // stepPress and pressEnd.
   window.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0 || !ev.isPrimary) return;
+    if (ev.button !== 0 || !ev.isPrimary || press.down) return;
     if (!(ev.target instanceof Element) || ev.target.closest(UI_PARTS)) return;
     if (document.activeElement && isTyping(document.activeElement)) document.activeElement.blur();
     dismissWelcome();
-    tap(ev.clientX * R.dpr, ev.clientY * R.dpr);
+    // keep hearing about this pointer if it leaves the window mid-drag
+    try {
+      ev.target.setPointerCapture(ev.pointerId);
+    } catch {
+      /* not every target can capture */
+    }
+    pressStart(ev.clientX * R.dpr, ev.clientY * R.dpr, ev.pointerId);
+  });
+  window.addEventListener("pointerup", (ev) => {
+    if (press.down && !press.key && ev.pointerId === press.id) pressEnd();
+  });
+  window.addEventListener("pointercancel", (ev) => {
+    if (press.down && !press.key && ev.pointerId === press.id) cancelPress();
   });
 
-  // only a mouse or pen hovers; a finger lifting off shouldn't leave animals shying away
   window.addEventListener("pointermove", (ev) => {
+    if (press.down && !press.key && ev.pointerId === press.id) pressMove(ev.clientX * R.dpr, ev.clientY * R.dpr);
+    // only a mouse or pen hovers; a finger lifting off shouldn't leave animals shying away
     if (ev.pointerType === "touch") return;
     pointer.x = ev.clientX * R.dpr;
     pointer.y = ev.clientY * R.dpr;
     pointer.active = true;
-    pointer.clear = ev.target instanceof Element && !ev.target.closest(UI_PARTS);
+    // a captured pointer reports the element that captured it: look under it instead
+    const under = press.down && !press.key ? document.elementFromPoint(ev.clientX, ev.clientY) : ev.target;
+    pointer.clear = under instanceof Element && !under.closest(UI_PARTS);
   });
   document.addEventListener("pointerleave", () => (pointer.active = false));
-  window.addEventListener("blur", () => (pointer.active = false));
+  window.addEventListener("blur", () => {
+    pointer.active = false;
+    cancelPress();
+  });
+  document.addEventListener("keyup", (ev) => {
+    if (ev.key === " " && press.down && press.key) pressEnd();
+  });
 
   document.addEventListener("keydown", (ev) => {
     if (ev.isComposing) return;
@@ -4791,7 +7163,15 @@ async function boot() {
     const symbol = ev.key.length === 1 && "[]/?".includes(ev.key);
     const altGr = ev.getModifierState("AltGraph");
     if (typing || ev.metaKey || (ev.ctrlKey && !(altGr && symbol)) || (ev.altKey && !symbol)) return;
-    if (helpOpen()) return;
+    if (helpOpen()) {
+      // J closes the journal it opened
+      if ((ev.key === "j" || ev.key === "J") && !ev.altKey) closeNotes();
+      return;
+    }
+    if (ev.key === "j" || ev.key === "J") {
+      openNotes();
+      return;
+    }
     if (ev.key === "?") {
       ev.preventDefault();
       openHelp();
@@ -4812,11 +7192,22 @@ async function boot() {
       toggleStill();
       return;
     }
-    // with nothing focused, the page itself takes Space / Enter and the arrows
+    // with nothing focused, the page itself takes Space / Enter and the arrows:
+    // Space is the mouse button (a tap, or a hold while it stays down), Enter
+    // a click on the nearest animal
     const onPage = !document.activeElement || document.activeElement === document.body;
-    if (onPage && (ev.key === " " || ev.key === "Enter")) {
+    if (onPage && ev.key === " ") {
       ev.preventDefault();
-      if (!ev.repeat) tapFromKeyboard();
+      if (!ev.repeat && !press.down) {
+        const spot = keySpot();
+        dismissWelcome();
+        pressStart(spot.x, spot.y, -1, true);
+      }
+      return;
+    }
+    if (onPage && ev.key === "Enter") {
+      ev.preventDefault();
+      if (!ev.repeat) pokeFromKeyboard();
       return;
     }
     let n = -1;
@@ -4836,6 +7227,8 @@ async function boot() {
   if (hasChromeStorage) {
     // keep multiple open new tabs in step
     chrome.storage.onChanged.addListener((changes, area) => {
+      // the journal may live in either area (local is the fallback when sync is full)
+      if (changes[NOTES_KEY] && changes[NOTES_KEY].newValue) mergeJournal(changes[NOTES_KEY].newValue);
       if (area !== "sync" || !changes[STORAGE_KEY]) return;
       const next = changes[STORAGE_KEY].newValue;
       if (!next || JSON.stringify(next) === JSON.stringify(settings)) return;
@@ -4850,11 +7243,24 @@ async function boot() {
       if (!settings.random && settings.animal !== prev.animal) showAnimal(settings.animal);
       syncPopulation();
       syncPicker();
+      syncNotesButton();
       updateClock();
       renderShortcuts();
       writeBootCache();
       if (settings.still !== prev.still) applyStill();
       redraw();
+    });
+  }
+
+  if (!hasChromeStorage) {
+    // opened as a plain page: other tabs' finds arrive through localStorage
+    window.addEventListener("storage", (ev) => {
+      if (ev.key !== NOTES_KEY || !ev.newValue) return;
+      try {
+        mergeJournal(JSON.parse(ev.newValue));
+      } catch {
+        /* not ours */
+      }
     });
   }
 

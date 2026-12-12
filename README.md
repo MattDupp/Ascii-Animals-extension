@@ -39,7 +39,9 @@ Pixel and ASCII animals drift through little scenes behind a frosted-glass searc
 - 🦋 **Eleven animals** — butterflies, koi, jellyfish, dragonflies, frogs, cranes, crabs, fireflies, minnows, sea turtles and hummingbirds, each with its own movement and personality.
 - 🏞️ **Scenes** — each animal has its own backdrop: a meadow, a koi pond with lily pads, the deep sea, reeds, open sky, a beach, a stream, a reef, a garden.
 - 🌅 **Time of day** — dawn, dusk and night tint the scene to match your clock, with stars in the night sky.
-- 🖱️ **A different game for every animal** — click empty space to plant flowers for the butterflies, feed the koi, toss the frogs a fly, call a turtle up close, send a hummingbird into a dive… Some animals also shy away from your cursor.
+- 🖱️ **Four ways to play with every animal** — click empty space, click an animal, drag, or press and hold, and each of the eleven answers in its own way: draw a route for the cranes to fly, play keep-away with the frogs, build the crabs a sandcastle, paint with fireflies… Some animals also shy away from your cursor.
+- 🎁 **Surprises** — now and then something happens on its own: another species passes through and the residents react, a rare animal turns up, it rains, a paper boat drifts by, a bottle washes up with a note in it.
+- 📓 **Field notes** — a journal of everything you have tried and found (71 entries), with one small challenge per animal. It syncs like your settings.
 - 🔍 **Glass search bar** — search with your default search engine or type a web address and press Enter.
 - ⭐ **Shortcuts** — your most visited sites, or a list of up to 8 sites you pick yourself, appear under the search bar, on two rows when they need the room.
 - 🌗 **Light and dark** — follows your system appearance (macOS, Windows), or pick one. In light mode the animals keep their real colours and cast a soft shadow on paper.
@@ -48,7 +50,7 @@ Pixel and ASCII animals drift through little scenes behind a frosted-glass searc
 - 🎛️ **Tweaks panel** — adjust speed, density, direction, size, cell size, ASCII trails, foreground blur and more.
 - 🎲 **Random animal mode** — a different animal on every new tab, never the same one twice in a row.
 - ☁️ **Synced settings** — your choices follow you across Chrome on every device signed in to the same profile.
-- ⌨️ **Keyboard friendly** — shortcuts for everything, on any keyboard layout; press `?` to see them all. `Space` plays with the animals like a click.
+- ⌨️ **Keyboard friendly** — shortcuts for everything, on any keyboard layout; press `?` to see them all. `Space` plays with the animals like the mouse button, `Enter` clicks the nearest animal.
 - ⏯️ **Pause and shuffle buttons** — in the top-left corner: freeze the scene, or get a different animal on every new tab.
 - ♿ **Accessible** — a pause button and key (`P`), screen-reader announcements, visible focus, and slower motion when your system's *reduce motion* setting is on. Follows the system's *increase contrast*, *reduce transparency* and forced-colours settings.
 - 🪶 **Lightweight** — plain HTML, CSS and JavaScript. No frameworks, no build step, no network requests.
@@ -65,7 +67,7 @@ Pixel and ASCII animals drift through little scenes behind a frosted-glass searc
 | **Crabs** | **Tweaks panel** |
 | <img src="docs/screenshots/crabs.png" alt="Crabs scene" width="420" /> | <img src="docs/screenshots/tweaks.png" alt="Tweaks panel open over the koi scene" width="420" /> |
 
-*Screenshots were taken before version 1.3, which added scenes, time of day and four new animals.*
+*Screenshots were taken before version 1.3, which added scenes, time of day and four new animals. Version 1.6 added a notebook button to the top bar.*
 
 ## Installation
 
@@ -129,7 +131,54 @@ With **Random animal** on, picking an animal only lasts for that tab. The page s
 
 ### Playing
 
-Click empty space to play (the table above says what each animal does), or press **Space** or **Enter** while nothing is focused: it acts at the pointer, or at a random spot. The **?** dialog lists every animal's game.
+There are four things to do in every scene, and each animal answers each of them differently:
+
+- **Click empty space** — the table above says what each animal does.
+- **Click an animal** itself.
+- **Drag** across the scene.
+- **Press and hold**, then let go. A ring grows around the pointer while you hold; the longer you hold, the bigger the result.
+
+| Animal | Click the animal | Drag | Press and hold |
+| --- | --- | --- | --- |
+| 🦋 Butterflies | It lands on your pointer and rides along. | A gust sweeps them along the stroke. | Grows one big flower with room for three. |
+| 🐟 Koi | A splash and a dart; the koi around it scatter. | A line of pellets; the koi eat their way along it. | Up to three koi leap out of the water. |
+| 🪼 Jellyfish | It jets away with a flash of sparks. | Paints with light: each one glows as the pointer passes. | Gathers them in; letting go sends a bright wave out. |
+| 🪰 Dragonflies | It flies a loop, then hovers face to face with you. | They race the route you drew, nose to tail. | A swarm gathers and picks up every dragonfly it passes; letting go bursts it apart. |
+| 🐸 Frogs | It croaks and leaps; the others answer in turn. | Keep-away: a fly sits on your pointer and the frogs chase it. | Lets go a swarm of flies. |
+| 🕊️ Cranes | That crane takes the lead of the V. | The V flies the route you draw. | A thermal: the flock circles and spirals up. |
+| 🦀 Crabs | It snaps its claws and scuttles back. | A wave runs up the beach; the crabs duck under it. | Builds a sandcastle; the crabs gather round. |
+| ✨ Fireflies | Caught: it glows steadily on your pointer. | Light painting: the fireflies your line passes trace it. | A lantern of fireflies; letting go is a firework. |
+| 🐠 Minnows | The school bursts outward, then regroups. | The school streams along your route. | The ball follows the pointer; letting go scatters it. |
+| 🐢 Sea turtles | It tucks in and drifts in a slow spin. | Sets the current: they turn and glide that way. | Bubbles rise, and up to three turtles swim up through them. |
+| 🐦 Hummingbirds | It hovers face to face, then zips off. | A row of blossoms; the birds sip from each in turn. | Two birds spiral up in a duel. |
+
+From the keyboard, with nothing focused: **Space** is the mouse button (tap it for a click on empty space, keep it down to press and hold) and **Enter** clicks the animal nearest the pointer. Both act at the pointer, or at a random spot if it isn't over the scene. Dragging needs a mouse, a trackpad or a finger. The **?** dialog lists all of this for the animal on show, and for every animal behind a fold.
+
+### Surprises
+
+Every so often (the first one 12 to 25 seconds after the tab opens, then every minute or so, never two at once) something happens by itself:
+
+| Surprise | Where | What you can do |
+| --- | --- | --- |
+| A visitor from another scene | Most scenes | Watch the residents react: a koi leaps at a dragonfly, frogs snap at one, jellyfish light up as a turtle brushes past, crabs dig in until it has gone, a school parts around a koi, a shoal tags along behind a turtle. A visiting hummingbird sips from flowers you plant; visiting butterflies land on blossoms you draw. |
+| A rare animal | Its own scene, about one tab in ten | Click it. There is one per species: a golden koi, a blue morpho, a comb jelly… It gives itself away with a glint. |
+| Shooting star | Under an open sky, at night | Click anywhere while it crosses to make a wish. |
+| Fireflies | Meadow, garden, reeds and lily pond, at night | They drift in after dark. |
+| Rain shower | Ponds, reeds and the stream | Rings spread across the water, frogs hop more, koi come up. |
+| Gust of wind | Meadow, garden, sky and dusk | Leaves and petals blow through and everyone is carried along. |
+| Whale shadow | Deep sea and reef | Something very large passes overhead. |
+| Paper boat | Stream and koi pond | Click it to nudge it along; the fish nose it too. |
+| Message in a bottle | Beach and reef | Click it to read the note. |
+
+Surprises stop while the animation is paused and when your system asks for reduced motion. They keep going on battery. You can turn them off in **Tweaks → Play**.
+
+### Field notes
+
+The notebook button next to **?** (or the `J` key) opens your field notes: every gesture you have tried on each animal, the rare animals, visitors and surprises you have come across, and one challenge per animal (five butterflies perched at once, keep the fly away from the frogs for 15 seconds…). Things you haven't found yet show a hint, or `???` for the ones that are meant to be a surprise. A dot on the button means something new was added.
+
+The hint line at the bottom of the page uses the notes too: once you know what a click does, it suggests a gesture you haven't tried on that animal yet.
+
+Your notes sync across your devices and stay in step between open tabs. **Clear notes** empties them (with an **Undo**); resetting Tweaks never touches them. To stop keeping notes, turn off **Field notes** in **Tweaks → Play**.
 
 The two buttons in the top-left corner **pause / resume** the animation (same as `P`) and turn **Random animal** on or off. While the scene is paused a click can't do anything, so the page reminds you to press `P`.
 
@@ -152,15 +201,17 @@ Press **`?`** (or the **?** button next to Tweaks) to see these on the page.
 | --- | --- |
 | `1` – `9`, `0` | Switch animal (`0` is the tenth) |
 | `[` `]` or `←` `→` | Previous / next animal, through all of them |
-| `Space` or `Enter` | Play with the animals, like a click (when nothing is focused) |
+| `Space` | Play with the animals like the mouse button: tap to click, keep it down to press and hold (when nothing is focused) |
+| `Enter` | Click the animal nearest the pointer (when nothing is focused) |
 | `/` | Focus the search box |
 | `Enter` | Search / open the typed address |
 | `⌘`/`Ctrl` + `Enter` | Search / open it in a new tab |
 | `P` | Pause or resume the animation |
 | `T` | Open or close Tweaks |
+| `J` | Open or close your field notes |
 | `?` | Show shortcuts and tips |
-| `Esc` | Close the help, then Tweaks, then any message; clear the search box |
-| `⌘`/`Ctrl` + `Z` | Undo a Tweaks reset while its message is showing |
+| `Esc` | Close the help or the field notes, then Tweaks, then any message; clear the search box |
+| `⌘`/`Ctrl` + `Z` | Undo a Tweaks reset, or clearing the field notes, while its message is showing |
 | `Home` `End` | First / last animal, while the picker has focus |
 
 ## Tweaks (settings)
@@ -168,7 +219,7 @@ Press **`?`** (or the **?** button next to Tweaks) to see these on the page.
 Click **Tweaks** in the top-right corner (or press `T`) to open the settings panel. Changes apply instantly and are saved with Chrome sync. On a window too narrow to show both, the page slides over so the panel doesn't cover the search bar.
 
 - **Double-click a slider** (or its value) to put it back to its default; the small tick on the track marks that default. `Backspace` does the same while the slider has focus.
-- **Reset** restores the defaults for everything except the **You** section, your animal, Random animal and the pause. It offers **Undo** for a few seconds: the message waits while you point at it, and `⌘`/`Ctrl` + `Z` works too.
+- **Reset** restores the defaults for everything except the **You** section, your animal, Random animal, the pause and the Surprises and Field notes switches. It never touches the field notes themselves. It offers **Undo** for a few seconds: the message waits while you point at it, and `⌘`/`Ctrl` + `Z` works too.
 
 | Section | Setting | What it does |
 | --- | --- | --- |
@@ -183,7 +234,9 @@ Click **Tweaks** in the top-right corner (or press `T`) to open the settings pan
 | | Direction | The main direction of travel, shown as a compass arrow (remembered per animal; the label names the animal). |
 | | Spread | How much individual animals stray from that direction (remembered per animal). |
 | | Sway | How much they wobble and drift as they go. |
-| | Click reach | How far a click reaches: which crabs dig in, how far koi notice food, how wide the minnows' ball pulls. |
+| **Play** | Click reach | How far a click, a drag or a hold reaches: which crabs dig in, how far koi notice food, how wide the minnows' ball pulls. |
+| | Surprises | Visitors, rare animals, weather and things drifting by, now and then. On by default; the row says when reduced motion is holding them back. |
+| | Field notes | Keeps the journal of what you have tried and found, and shows its button. On by default. |
 | **Look** | Theme | **Auto** follows your system's light/dark appearance; **Dark** or **Light** fixes it. |
 | | Scenery | Draws each animal's backdrop: meadow, pond, sky, sea floor… Off gives a plain background. |
 | | Time of day | Tints the scene for dawn, dusk and night, following your clock. |
@@ -205,7 +258,7 @@ The extension asks for as little as possible:
 | Permission | Why it's needed |
 | --- | --- |
 | `chrome_url_overrides.newtab` | Replaces the new tab page with this one. |
-| `storage` | Saves your Tweaks settings and syncs them across your devices. |
+| `storage` | Saves your Tweaks settings and field notes and syncs them across your devices. |
 | `search` | Sends searches to **your** default search engine instead of a hard-coded one. |
 | `topSites` | Shows your most visited sites as shortcuts. |
 | `favicon` | Shows the little icons next to those shortcuts. |
@@ -214,7 +267,7 @@ The extension asks for as little as possible:
 
 - **No tracking, no analytics, no ads.**
 - **No network requests.** The fonts and all code ship inside the extension.
-- Settings are stored with `chrome.storage.sync`, which lives in your own Google account. Nothing is sent anywhere else.
+- Settings and field notes are stored with `chrome.storage.sync`, which lives in your own Google account. Nothing is sent anywhere else.
 - Your top sites are read locally to draw the shortcuts and never leave your browser.
 
 ## Project structure
@@ -249,7 +302,9 @@ There's no build step. Edit the files and reload:
 
 You can also open `newtab.html` directly in a browser for quick UI work. Chrome-only features (top sites, default search engine, synced settings) are skipped and settings fall back to `localStorage`.
 
-**Adding a new animal:** add an entry to the `ANIMALS` array in `newtab.js` with an `id` (the plural name), `label`, colour `variants`, default `direction`/`spread`, a `scene` from `SCENES`, a `hint`, a `tapHelp` line for the help dialog, and its `prep`/`sample` functions. It shows up in the picker automatically; number keys go to the first ten, and `[` `]` reach the rest.
+**Adding a new animal:** add an entry to the `ANIMALS` array in `newtab.js` with an `id` (the plural name), `label`, colour `variants`, default `direction`/`spread`, a `scene` from `SCENES`, a `hint`, a `tapHelp` line for the help dialog, and its `prep`/`sample` functions. For the gestures and the field notes it also needs `help` and `ask` (what a click on it, a drag and a hold do, and how the hint line suggests them), a `goal` (its challenge) and a `rare` palette; the gestures themselves are the optional hooks `onPoke`, `onDragStart`/`onDrag`/`onDragEnd` and `onHoldStart`/`onHold`/`onRelease`, which can lean on the shared behaviours (`ride`, `route`, `orbit`, `seek`, `scare`, `push`…). It shows up in the picker automatically; number keys go to the first ten, and `[` `]` reach the rest.
+
+**Trying a surprise without waiting:** in the page's console, `startSurprise("visit")` (or `"rare"`, `"rain"`, `"wind"`, `"whale"`, `"boat"`, `"bottle"`, `"star"`, `"glow"`) starts one if it can happen in the current scene, and returns `false` if it can't.
 
 ## Troubleshooting
 

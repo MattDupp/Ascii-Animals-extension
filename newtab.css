@@ -89,10 +89,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* a drag across the page plays with the animals; it shouldn't select the labels */
+/* a drag across the page plays with the animals; it shouldn't select the
+   labels, and on a touch screen it is not a swipe back or a pull to refresh */
 body {
   -webkit-user-select: none;
   user-select: none;
+  touch-action: pinch-zoom;
 }
 
 input,
@@ -296,7 +298,8 @@ html[data-booting] .tool-button {
 .segmented button:focus-visible,
 .site-title:focus-visible,
 .link:focus-visible,
-.help-all summary:focus-visible {
+.help-all summary:focus-visible,
+.notes-group summary:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
@@ -1360,6 +1363,178 @@ html[data-booting] .tool-button {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.help-all dd div + div {
+  margin-top: 3px;
+}
+
+.help-all dd b {
+  font-weight: 500;
+  color: var(--soft);
+}
+
+/* ---------- Field notes ---------- */
+
+#notesToggle {
+  position: relative;
+}
+
+#notesToggle[hidden] {
+  display: none;
+}
+
+/* something new since the journal was last opened */
+#notesToggle .dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: none;
+}
+
+#notesToggle.fresh .dot {
+  display: block;
+}
+
+.notes-count {
+  margin-left: 8px;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.notes-bar {
+  height: 3px;
+  margin: 2px 0 12px;
+  border-radius: 3px;
+  background: rgba(var(--tint), 0.1);
+  overflow: hidden;
+}
+
+.notes-bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.notes-lead {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.notes-group {
+  border-top: 1px solid var(--line);
+}
+
+.notes-group summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 2px;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--soft);
+  cursor: pointer;
+  list-style: none;
+}
+
+.notes-group summary::-webkit-details-marker {
+  display: none;
+}
+
+.notes-group summary::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 3px 0 2px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  rotate: -45deg;
+  transition: rotate 120ms ease;
+}
+
+.notes-group[open] summary::before {
+  rotate: 45deg;
+}
+
+.notes-group summary:hover {
+  color: var(--text);
+}
+
+.notes-group .n {
+  margin-left: auto;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.notes-group.done .n {
+  color: var(--accent);
+}
+
+.notes-list {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0 0 0 2px;
+  list-style: none;
+}
+
+.notes-list li {
+  display: grid;
+  grid-template-columns: 14px 1fr;
+  column-gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.notes-list .mark {
+  font-family: "Geist Mono", ui-monospace, monospace;
+  color: var(--muted);
+}
+
+.notes-list .found .mark {
+  color: var(--accent);
+}
+
+.notes-list .what {
+  color: var(--muted);
+}
+
+.notes-list .found .what {
+  color: var(--soft);
+}
+
+.notes-list .tag {
+  margin-left: 7px;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.notes-list .new .tag.fresh {
+  color: var(--accent);
+}
+
+.notes-list .text {
+  grid-column: 2;
+  color: var(--muted);
+}
+
+.notes-tallies {
+  margin-bottom: 4px;
 }
 
 /* ---------- Small and touch screens ---------- */
