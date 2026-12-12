@@ -3,8 +3,8 @@
 /* =========================================================================
    ASCII Animals New Tab
    Animals are procedural shapes sampled onto a coarse cell grid. Solid parts
-   become tinted square cells, wispy parts (tentacles, antennae, trails)
-   become monospace glyphs.
+   become tinted square cells, wispy parts (tentacles, antennae, legs, trails)
+   become monospace glyphs. Each animal has its own backdrop scene.
    ========================================================================= */
 
 // ---------- small math helpers ----------
@@ -16,6 +16,11 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const rand = (a = 0, b = 1) => a + Math.random() * (b - a);
 const pick = (arr) => arr[(Math.random() * arr.length) | 0];
 const ell = (u, v, cu, cv, ru, rv) => sq((u - cu) / ru) + sq((v - cv) / rv);
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const cycle = (phase) => (((phase / TAU) % 1) + 1) % 1; // 0..1 position in the current cycle
 const angleDiff = (a, b) => {
   let d = (a - b) % TAU;
   if (d > Math.PI) d -= TAU;
@@ -44,12 +49,23 @@ function vnoise(x, y, s) {
   return lerp(lerp(a, b, sx), lerp(c, d, sx), sy);
 }
 
-function segDist(px, py, ax, ay, bx, by) {
+// squared distance from a point to a segment (compare against width²)
+function segDist2(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
   const dy = by - ay;
   const t = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
-  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+  return sq(px - (ax + dx * t)) + sq(py - (ay + dy * t));
 }
+
+// the line glyph closest to a direction on screen (canvas y points down)
+function slash(a) {
+  const x = ((a % Math.PI) + Math.PI) % Math.PI;
+  return "-\\|/"[Math.round(x / (Math.PI / 4)) % 4];
+}
+
+// Cells are sampled at their centres, so a part thinner than about one cell
+// flickers in and out as the animal moves. `e.k` is sprite units -> cells.
+const thick = (e, w) => Math.max(w, 0.55 / e.k);
 
 // ---------- sampler output (reused to avoid allocations) ----------
 
@@ -59,6 +75,16 @@ function hit(c, a = 1, shine = 0, k = 1) {
   out.r = c[0] * k;
   out.g = c[1] * k;
   out.b = c[2] * k;
+  out.a = a;
+  out.ch = null;
+  out.shine = shine;
+  return true;
+}
+
+function hitRGB(r, g, b, a = 1, shine = 0) {
+  out.r = r;
+  out.g = g;
+  out.b = b;
   out.a = a;
   out.ch = null;
   out.shine = shine;
@@ -77,49 +103,109 @@ function glyph(chars, c, a = 1, k = 1) {
 
 const mix = (c1, c2, t) => [lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t)];
 const WHITE = [240, 244, 255];
+const INK = [16, 18, 22];
+
+// fixed colours used inside samplers (kept here so no arrays are made per cell)
+const BF_HEAD = [116, 130, 182];
+const BF_THORAX = [76, 90, 138];
+const BF_ABDOMEN = [60, 72, 116];
+const BF_ANTENNA = [176, 200, 250];
+const DF_STIGMA = [70, 84, 98];
+const DF_VEIN = [92, 120, 140];
+const CR_BEAK = [206, 194, 140];
+const CR_LEG = [140, 140, 148];
+const FF_HALO = [210, 240, 120];
+const HB_BEAK = [132, 128, 120]; // dark in life, but it has to show on a night-dark page
+const HB_TAIL = [44, 50, 58];
+
+// shared state set by the simulation (read by some animals)
+const mood = { night: 0, dawn: 0, dusk: 0 }; // 0..1 time-of-day weights
+const flock = { turn: 0 }; // cranes: extra heading added by taps
 
 /* =========================================================================
    Animals
    Each sampler works in sprite units: +u points the way the animal faces,
-   v is lateral. `prep` runs once per frame per animal.
+   v is lateral. `prep` runs once per frame per animal (simulation);
+   `frame` runs just before drawing, with e.ang (screen angle) and e.k set.
    ========================================================================= */
+
+// hover in place, then dart off in a straight line (dragonflies, hummingbirds)
+function hoverDart(e, t, hover, dart, dartSpeed) {
+  if (t >= (e.stateEnd || 0)) {
+    e.darting = !e.darting;
+    e.stateStart = t;
+    e.stateEnd = t + (e.darting ? rand(dart[0], dart[1]) : rand(hover[0], hover[1]));
+    if (!e.darting) e.retargetAt = t; // choose the next heading while hovering
+  }
+  if (e.darting) {
+    const p = (t - e.stateStart) / (e.stateEnd - e.stateStart);
+    e.speedMod = dartSpeed * (1 - 0.65 * p);
+    e.turnMod = 0.3;
+  } else {
+    e.speedMod = 0.05;
+    e.turnMod = 2.5;
+  }
+}
+
+// a turtle flipper: a paddle hinged at (pu, pv), pointing along angle (c, s)
+function flipper(u, av, pu, pv, c, s, len, wid, P, e) {
+  const du = u - pu;
+  const dv = av - pv;
+  const along = du * c + dv * s;
+  if (along < 0 || along > len) return false;
+  const across = -du * s + dv * c;
+  const w = thick(e, wid * Math.sin(Math.PI * Math.pow(along / len, 0.7)));
+  if (Math.abs(across) > w) return false;
+  if (vnoise(u * 0.9, av * 0.9 + 3, e.seed) > 0.64) return hit(P.spot);
+  return hit(P.skin, 1, 0.1, 0.92);
+}
 
 const ANIMALS = [
   {
     id: "butterflies",
     label: "Butterfly",
     swatch: [50, 135, 255],
-    radius: 10,
+    radius: 11.5,
     count: 14,
     speed: 5.2,
     turn: 3.2,
     phaseRate: 9,
     mode: "flow",
     hoverShy: true,
-    hint: "Tap to scatter the butterflies",
+    scene: "meadow",
+    hint: "Click to scatter the butterflies",
+    tapHelp: "Scatters the butterflies. They also shy away from the pointer.",
     direction: 30,
     spread: 0.3,
     trail: { chars: ".'`·", color: [90, 150, 255], life: 1.1, at: [[-4, 0]] },
     variants: [
-      { wing: [50, 135, 255], inner: [24, 64, 170], edge: [12, 22, 56] },
-      { wing: [92, 176, 255], inner: [38, 92, 200], edge: [16, 30, 70] },
-      { wing: [42, 96, 236], inner: [20, 46, 140], edge: [10, 15, 46] },
+      { wing: [50, 135, 255], inner: [24, 64, 170], edge: [26, 44, 110] },
+      { wing: [92, 176, 255], inner: [38, 92, 200], edge: [30, 52, 122] },
+      { wing: [42, 96, 236], inner: [20, 46, 140], edge: [22, 34, 100] },
+      { wing: [252, 146, 34], inner: [214, 92, 20], edge: [66, 38, 26] }, // monarch
     ],
     prep(e) {
       const c = 0.5 + 0.5 * Math.cos(e.phase);
       e.f = 0.14 + 0.86 * Math.pow(c, 0.75);
+      // each downstroke gives a little lurch forward
+      e.speedMod = 0.6 + 0.8 * Math.max(0, Math.sin(e.phase));
     },
     wobble(e, t) {
-      return 0.55 * Math.sin(t * 1.7 + e.seed * 5) + 0.25 * Math.sin(t * 3.3 + e.seed);
+      return 0.55 * Math.sin(t * 1.7 + e.seed * 5) + 0.25 * Math.sin(t * 3.3 + e.seed) + 0.2 * Math.sin(t * 7.1 + e.seed * 3);
+    },
+    frame(e) {
+      e.antA = slash(e.ang + 0.46);
+      e.antB = slash(e.ang - 0.46);
     },
     sample(u, v, e) {
       const av = Math.abs(v);
       const P = e.pal;
-      if (ell(u, v, 5.0, 0, 1.15, 1.0) < 1) return hit([30, 40, 72]);
-      if (av < 0.7 && u > -5.2 && u < 4.4) return hit([38, 50, 88]);
+      if (ell(u, v, 5.0, 0, 1.1, 0.95) < 1) return hit(BF_HEAD);
+      if (ell(u, v, 2.4, 0, 2.1, 0.95) < 1) return hit(BF_THORAX, 1, 0.15);
+      if (u > -5.6 && u < 1 && av < thick(e, 0.62 - Math.max(0, -u - 3.6) * 0.15)) return hit(((u * 1.3) | 0) & 1 ? BF_ABDOMEN : BF_THORAX);
       if (u > 5.8 && u < 9.3) {
         const cv = 0.45 + (u - 5.8) * 0.5;
-        if (Math.abs(av - cv) < 0.5) return glyph(u > 8.4 ? "o" : ".", [150, 180, 240], 0.9);
+        if (Math.abs(av - cv) < 0.5) return glyph(u > 8.4 ? "o" : v > 0 ? e.antA : e.antB, BF_ANTENNA, 1);
       }
       if (av < 0.6) return false;
       const w = (av - 0.6) / e.f;
@@ -132,26 +218,30 @@ const ANIMALS = [
         if (vnoise(u * 1.1 + 3, w * 1.1, e.seed) > 0.7) return hit(WHITE, 1, 0, shade);
         return hit(P.edge, 1, 0, shade);
       }
-      const c = w < 1.3 ? P.inner : mix(P.inner, P.wing, clamp((w - 1.3) / 2.4, 0, 1));
-      return hit(c, 1, 0.35, shade);
+      if (w < 1.3) return hit(P.inner, 1, 0.35, shade);
+      const m = clamp((w - 1.3) / 2.4, 0, 1);
+      return hitRGB(lerp(P.inner[0], P.wing[0], m) * shade, lerp(P.inner[1], P.wing[1], m) * shade, lerp(P.inner[2], P.wing[2], m) * shade, 1, 0.35);
     },
   },
   {
     id: "koi",
     label: "Koi",
     swatch: [244, 196, 44],
-    radius: 13,
+    radius: 15,
     count: 12,
     speed: 4.4,
     turn: 1.1,
     phaseRate: 5,
     mode: "wander",
     feeds: true,
+    gaitLock: true,
+    scene: "pond",
     hint: "Click the water to feed the koi",
+    tapHelp: "Drops food pellets. Nearby koi rush over to eat them.",
     retarget: [2.5, 6],
     direction: 0,
     spread: 0.9,
-    trail: { chars: "~-~=", color: [150, 175, 210], life: 1.8, at: [[-10, 0]] },
+    trail: { chars: "~-~=", color: [150, 175, 210], life: 1.8, at: [[-10, -2.5], [-10, 2.5]] },
     variants: [
       { base: [236, 232, 226], patch: [214, 48, 36], thr: 0.5 },
       { base: [236, 232, 226], patch: [205, 45, 35], thr: 0.55, dark: [30, 30, 34] },
@@ -160,31 +250,39 @@ const ANIMALS = [
       { base: [214, 220, 228], patch: [176, 186, 202], thr: 0.6 },
     ],
     prep(e, sway) {
-      e.amp = 1.3 * (0.35 + sway);
+      // the tail beats faster when the fish speeds up for food
+      const b = Math.sqrt(e.boost || 1);
+      e.phaseMod = b;
+      e.amp = 1.3 * (0.35 + sway) * (0.85 + 0.15 * b);
+      // the body curves into a turn
+      e.bend = clamp(e.angVel || 0, -3, 3) * 0.0035;
+      if (!e.pal.fin) e.pal.fin = mix(e.pal.base, WHITE, 0.25);
     },
     sample(u, v, e) {
       if (u < -12.6 || u > 8.4) return false;
       const P = e.pal;
       const tw = clamp((8 - u) / 20, 0, 1);
-      const vv = v - e.amp * Math.sin(e.phase - u * 0.34) * tw * tw * 1.6;
+      const back = Math.min(0, u - 4);
+      const vv = v - e.amp * Math.sin(e.phase - u * 0.34) * tw * tw * 1.6 - e.bend * back * back;
       const av = Math.abs(vv);
       let hw = 0;
       if (u > 3.6) hw = 3.0 * Math.sqrt(Math.max(0, 1 - sq((u - 3.6) / 4.7)));
       else if (u > -8) hw = 0.75 + 2.25 * Math.pow((u + 8) / 11.6, 1.25);
       if (av < hw) {
-        if (u > 5.5 && u < 6.9 && av > hw - 1.15 && av < hw - 0.2) return hit([22, 22, 26]);
+        if (u > 5.5 && u < 6.9 && av > hw - 1.15 && av < hw - 0.2) return hit(INK);
         const n = vnoise(u * 0.3 + e.seed * 7, vv * 0.42, e.seed);
         let c = n > P.thr ? P.patch : P.base;
         if (P.dark && vnoise(u * 0.45, vv * 0.5 + 9, e.seed + 3) > 0.68) c = P.dark;
         const k = hw - av < 0.65 ? 0.78 : av < 0.5 ? 1.05 : 1;
         return hit(c, 1, 0.2, k);
       }
-      const fin = mix(P.base, WHITE, 0.25);
-      if (u > 0.2 && u < 3.4 && ell(u + (av - hw) * 0.45, av, 1.6, hw + 1.1, 1.3, 1.3) < 1) return hit(fin, 0.55);
+      // pectoral fins paddle gently
+      const fc = hw + 1.1 + 0.4 * Math.sin(e.phase * 1.5);
+      if (u > 0.2 && u < 3.4 && ell(u + (av - hw) * 0.45, av, 1.6, fc, 1.3, 1.3) < 1) return hit(P.fin, 0.55);
       if (u <= -7.4) {
         const t = -7.4 - u;
         const fw = 0.55 + t * 0.72;
-        if (av < fw && !(t > 3.7 && av < (t - 3.7) * 1.1)) return hit(fin, 0.62);
+        if (av < fw && !(t > 3.7 && av < (t - 3.7) * 1.1)) return hit(P.fin, 0.62);
       }
       return false;
     },
@@ -200,11 +298,15 @@ const ANIMALS = [
     turn: 0.6,
     phaseRate: 2.6,
     mode: "flow",
+    scareFloor: 0.35,
+    scarePush: true,
+    scene: "deep",
     rippleChars: "°",
-    hint: "Tap to make the jellyfish pulse away",
+    hint: "Click to make the jellyfish pulse away",
+    tapHelp: "Nearby jellyfish pulse and drift away from the click.",
     onScare(e) {
-      // start a fresh contraction right away
-      e.phase = Math.floor(e.phase / TAU) * TAU + TAU + 0.1;
+      // start a fresh contraction, unless one is already under way
+      if ((e.c || 0) < 0.15) e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01;
     },
     direction: 0,
     spread: 0.12,
@@ -213,13 +315,18 @@ const ANIMALS = [
       { bell: [232, 56, 182], core: [255, 172, 230], arm: [240, 112, 202] },
       { bell: [168, 78, 240], core: [226, 182, 255], arm: [190, 122, 250] },
       { bell: [255, 96, 142], core: [255, 192, 208], arm: [255, 132, 172] },
+      { bell: [130, 176, 255], core: [218, 232, 255], arm: [160, 196, 255] }, // moon jelly
     ],
-    prep(e) {
-      const c = Math.pow(Math.max(0, Math.sin(e.phase)), 2);
+    prep(e, sway, t, dt) {
+      // a quick squeeze, a slow release, then a short rest
+      const p = cycle(e.phase);
+      const c = p < 0.2 ? smoothstep(0, 0.2, p) : 1 - smoothstep(0.2, 0.8, p);
       e.c = c;
       e.Rw = 5.4 * (1 - 0.2 * c);
       e.H = 4.6 * (1 + 0.18 * c);
-      e.speedMod = 0.35 + 1.4 * c;
+      // the push lags behind the squeeze
+      e.thrust = (e.thrust || 0) + (c - (e.thrust || 0)) * (1 - Math.exp(-3 * dt));
+      e.speedMod = 0.3 + 1.6 * e.thrust;
     },
     wobble(e, t) {
       return 0.18 * Math.sin(t * 0.4 + e.seed * 3);
@@ -230,23 +337,34 @@ const ANIMALS = [
       if (u >= -0.5) {
         const d = sq(Math.max(u, 0) / e.H) + sq(v / e.Rw);
         if (d < 1) {
-          if (u < 0 && ((Math.floor((v + 40) * 0.8) & 1) === 1)) return false;
+          if (u < 0 && (Math.floor((v + 40) * 0.8) & 1) === 1) return false;
           const glow = 1 + 0.35 * e.c;
-          if (d < 0.32) return hit(P.core, 0.95, 0.2, glow);
-          if (d > 0.78) return hit(P.bell, 0.95, 0, 0.72 * glow);
-          return hit(P.bell, 0.95, 0.15, glow);
+          // see-through bell with a bright rim and core
+          if (d < 0.3) return hit(P.core, 0.92, 0.2, glow);
+          if (d > 0.8) return hit(P.bell, 0.9, 0.1, 1.1 * glow);
+          return hit(P.bell, 0.58, 0.15, glow);
         }
         return false;
       }
       const depth = -u;
       if (depth > 16) return false;
       const armW = 1.5 + 0.5 * Math.sin(e.phase * 0.8 + depth * 0.6);
-      if (depth < 8.5 && av < armW * (1 - depth / 12)) return glyph("$§%&", P.arm, 0.95 - depth * 0.05);
+      if (depth < 8.5 && av < armW * (1 - depth / 12)) return glyph(")}({~", P.arm, 0.95 - depth * 0.05);
       const pull = 1 - 0.12 * e.c;
+      const sway = depth / 12;
+      const half = thick(e, 0.6);
       for (let k = -4.3; k <= 4.4; k += 2.15) {
         if (Math.abs(k) < 1) continue;
-        const cx = k * pull + 0.9 * Math.sin(e.phase * 0.7 + depth * 0.42 + k) * (depth / 12);
-        if (Math.abs(v - cx) < 0.6) return glyph("()|:", P.arm, 0.85 * (1 - depth / 16), 0.8);
+        const ph = e.phase * 0.7 + depth * 0.42 + k;
+        const cx = k * pull + 0.9 * Math.sin(ph) * sway;
+        if (Math.abs(v - cx) < half) {
+          const a = 0.85 * (1 - depth / 16);
+          // pulses of ":" travel down each tentacle; elsewhere the glyph follows its slope
+          const flow = (((depth * 0.7 - e.phase * 0.8) % 3) + 3) % 3;
+          if (flow < 0.5) return glyph(":", P.arm, a, 0.8);
+          const slope = 0.9 * (Math.cos(ph) * 0.42 * sway + Math.sin(ph) / 12);
+          return glyph(slash(e.ang - Math.atan(slope)), P.arm, a, 0.8);
+        }
       }
       return false;
     },
@@ -254,39 +372,42 @@ const ANIMALS = [
   {
     id: "dragonflies",
     label: "Dragonfly",
-    swatch: [50, 220, 120],
+    swatch: [40, 200, 220],
     radius: 13,
     count: 11,
     speed: 8,
-    turn: 4,
+    turn: 6,
+    turnResp: 16,
     phaseRate: 38,
     mode: "wander",
     hoverShy: true,
-    hint: "Tap to send the dragonflies darting",
+    scene: "reeds",
+    hint: "Click to send the dragonflies darting",
+    tapHelp: "Sends nearby dragonflies darting off. They hover, then dart.",
     retarget: [0.8, 2.6],
     direction: 60,
     spread: 0.55,
-    trail: { chars: ".·", color: [120, 230, 170], life: 0.9, at: [[-12, 0]] },
+    trail: { chars: ".·", color: [120, 220, 220], life: 0.9, at: [[-12, 0]], when: (e) => e.darting },
     variants: [
+      { body: [40, 200, 220], band: [20, 92, 116], eye: [30, 140, 176] },
       { body: [50, 220, 120], band: [24, 118, 90], eye: [30, 150, 110] },
-      { body: [56, 200, 150], band: [20, 96, 80], eye: [24, 130, 100] },
-      { body: [62, 170, 255], band: [24, 70, 150], eye: [40, 110, 200] },
+      { body: [236, 72, 56], band: [130, 30, 26], eye: [180, 52, 40] }, // red darter
     ],
     prep(e, sway, t) {
-      e.beat = 0.8 + 0.2 * Math.cos(e.phase);
-      const dart = 0.5 + 0.5 * Math.sin(t * 1.3 + e.seed * 9);
-      e.speedMod = 0.12 + 1.7 * dart * dart;
+      hoverDart(e, t, [0.6, 2], [0.25, 0.5], 3.5);
+      // wings blur: a flicker of brightness rather than a change of length
+      e.wingA = (0.32 + 0.22 * (0.5 + 0.5 * Math.sin(e.phase))) * (1.25 - 0.25 * e.z);
     },
     sample(u, v, e) {
       const av = Math.abs(v);
       const P = e.pal;
       if (ell(u, v, 2.6, 0, 1.0, 1.5) < 1) return av > 0.5 ? hit(P.eye) : hit(P.body, 1, 0, 0.8);
       if (ell(u, v, 0.4, 0, 1.9, 1.15) < 1) return hit(P.body, 1, 0.2, 0.9);
-      if (u < -1 && u > -12.5 && av < (u > -3 ? 0.62 : 0.5)) {
+      if (u < -1 && u > -12.5 && av < thick(e, u > -3 ? 0.62 : 0.5)) {
         return hit(((-u * 0.75) | 0) & 1 ? P.band : P.body, 1, 0.15);
       }
       if (av > 0.6) {
-        const w = (av - 0.6) / e.beat;
+        const w = av - 0.6;
         for (let k = 0; k < 2; k++) {
           const base = k ? -0.3 : 1.1;
           const tilt = k ? -0.12 : 0.22;
@@ -294,8 +415,11 @@ const ANIMALS = [
           const perp = u - base - tilt * w;
           const d = sq((w - len * 0.5 - 0.2) / (len * 0.55)) + sq(perp / 1.15);
           if (d < 1) {
-            if (w > len * 0.86 && Math.abs(perp) < 0.6) return hit([70, 84, 98], 0.9);
-            return hit([196, 232, 255], d > 0.6 ? 0.55 : 0.38);
+            if (w > len * 0.86 && Math.abs(perp) < 0.6) return hit(DF_STIGMA, 0.9);
+            if (perp > 0.72) return hit(DF_VEIN, 0.75);
+            // a faint blue-green shimmer that shifts along the wing
+            const s = 0.5 + 0.5 * Math.sin(w * 0.9 + e.phase * 0.02 + k * 2);
+            return hitRGB(lerp(176, 206, s), lerp(250, 226, s), lerp(226, 255, s), d > 0.6 ? e.wingA + 0.12 : e.wingA);
           }
         }
       }
@@ -306,54 +430,73 @@ const ANIMALS = [
     id: "frogs",
     label: "Frog",
     swatch: [104, 184, 76],
-    radius: 11,
+    radius: 12.5,
     count: 10,
-    speed: 3.4,
+    speed: 6,
     turn: 2,
-    phaseRate: 3.2,
+    phaseRate: 2.6,
     mode: "wander",
+    gaitLock: true,
+    scareFloor: 0,
+    scene: "lilies",
     rippleChars: "o°",
-    hint: "Tap to make the frogs leap",
+    hint: "Click to make the frogs leap",
+    tapHelp: "Nearby frogs leap away from the click.",
     onScare(e) {
-      // kick off a leap immediately
-      e.phase = Math.floor(e.phase / TAU) * TAU + TAU + 0.05;
+      // leap right away, unless already in the air
+      if (!e.airborne) e.phase = Math.ceil(e.phase / TAU) * TAU + 0.01;
     },
     retarget: [2, 5],
     direction: 0,
     spread: 1,
-    trail: { chars: "o°.", color: [120, 190, 150], life: 1.5, at: [[-6, 0]] },
+    trail: { chars: "o°.", color: [120, 190, 150], life: 1.5, at: [[-6, 0]], when: (e) => e.airborne },
     variants: [
-      { skin: [104, 184, 76], spot: [52, 110, 40], eye: [196, 224, 112] },
-      { skin: [150, 170, 70], spot: [82, 96, 36], eye: [214, 214, 120] },
-      { skin: [72, 170, 130], spot: [30, 100, 80], eye: [170, 226, 160] },
+      { skin: [104, 184, 76], spot: [52, 110, 40], eye: [206, 230, 112], stripe: [176, 218, 132] },
+      { skin: [150, 170, 70], spot: [82, 96, 36], eye: [224, 220, 120], stripe: [204, 212, 140] },
+      { skin: [72, 170, 130], spot: [30, 100, 80], eye: [176, 232, 160], stripe: [150, 214, 182] },
+      { skin: [86, 196, 92], spot: [40, 118, 150], eye: [238, 66, 42], stripe: [190, 232, 150] }, // red-eyed tree frog
     ],
-    prep(e) {
-      const s = Math.max(0, Math.sin(e.phase));
-      e.ext = 0.5 + 0.5 * Math.sin(e.phase - 0.5);
-      e.speedMod = 0.08 + 2.6 * s * s * s;
+    prep(e, sway, t) {
+      const L = 0.3; // share of each cycle spent in the air
+      const q = cycle(e.phase);
+      const was = e.airborne;
+      e.airborne = q < L;
+      const s = e.airborne ? q / L : 0;
+      // legs kick straight back, then fold again before landing
+      e.ext = e.airborne ? smoothstep(0, 0.35, s) * (1 - smoothstep(0.6, 1, s)) : 0;
+      e.speedMod = e.airborne ? 10 * sq(Math.sin(Math.PI * s)) : 0;
+      e.turnMod = e.airborne ? 0 : 3; // no steering mid-air; a quick pivot between hops
+      e.hop = e.airborne ? 0.14 * Math.sin(Math.PI * s) : 0;
+      if (was && !e.airborne && !e.bokeh && e.fade > 0.5) addRipple(e.x, e.y, { dur: 0.6, maxR: 2.4, chars: "°", color: [150, 205, 190], alpha: 0.45 });
     },
     sample(u, v, e) {
       const av = Math.abs(v);
       const P = e.pal;
-      if (ell(u, av, 3.1, 1.85, 1.0, 1.0) < 1) {
-        if (ell(u, av, 3.25, 2.0, 0.48, 0.48) < 1) return hit([16, 22, 16]);
-        return hit(P.eye);
+      // eyes bulge out past the head
+      if (ell(u, av, 2.9, 2.3, 1.05, 1.05) < 1) {
+        const pr = thick(e, 0.48);
+        if (ell(u, av, 3.1, 2.45, pr, pr) < 1) return hit(INK);
+        return hit(P.eye, 1, 0.3);
       }
-      const rv = 3.0 * (1 - 0.28 * Math.max(0, (u - 0.4) / 4.6));
+      const rv = 3.0 * (1 - 0.4 * Math.max(0, (u - 0.4) / 4.6));
       if (ell(u, v, 0.4, 0, 4.6, rv) < 1) {
+        if (av < 0.45 && u < 2.6 && u > -3.6) return hit(P.stripe, 1, 0.1);
         if (vnoise(u * 0.55 + 4, v * 0.55, e.seed) > 0.68) return hit(P.spot);
-        return hit(P.skin, 1, 0.15, av < 0.6 ? 1.08 : 1);
+        return hit(P.skin, 1, 0.15);
       }
+      // hind legs: folded in a Z at rest, kicked straight back in a leap
       const x = e.ext;
-      const kx = lerp(-1.2, -5.2, x);
-      const ky = lerp(4.8, 3.4, x);
-      const fx = lerp(-4.4, -9.8, x);
-      const fy = lerp(4.6, 2.9, x);
-      if (segDist(u, av, -2.6, 2.0, kx, ky) < 0.95 || segDist(u, av, kx, ky, fx, fy) < 0.7) return hit(P.skin, 1, 0, 0.84);
-      if (ell(u, av, fx - 0.6, fy, 1.3, 1.1) < 1) return hit(P.skin, 0.9, 0, 0.72);
-      const hx = lerp(3.8, 3.2, x);
-      const hy = lerp(4.2, 4.4, x);
-      if (segDist(u, av, 2.0, 2.3, hx, hy) < 0.55) return hit(P.skin, 1, 0, 0.84);
+      const lw = thick(e, 0.6);
+      const kx = lerp(-0.6, -5.4, x);
+      const ky = lerp(4.6, 3.2, x);
+      const ax = lerp(-4.0, -9.6, x);
+      const ay = lerp(4.4, 2.6, x);
+      if (segDist2(u, av, -2.4, 2.0, kx, ky) < sq(lw + 0.25) || segDist2(u, av, kx, ky, ax, ay) < sq(lw)) return hit(P.skin, 1, 0, 0.84);
+      // webbed foot points back from the ankle
+      if (ell(u, av, ax - 1.1, ay + 0.2, 1.4, 0.9) < 1) return hit(P.skin, 0.9, 0, 0.72);
+      const hx = lerp(3.9, 3.2, x);
+      const hy = lerp(4.0, 4.4, x);
+      if (segDist2(u, av, 1.8, 2.3, hx, hy) < sq(thick(e, 0.5))) return hit(P.skin, 1, 0, 0.84);
       return false;
     },
   },
@@ -368,31 +511,44 @@ const ANIMALS = [
     turn: 0.5,
     phaseRate: 3.4,
     mode: "flow",
-    hint: "Tap to turn the flock",
+    flock: true,
+    scene: "sky",
+    hint: "Click to turn the flock",
+    tapHelp: "Turns the whole flock away from the side you click on.",
     direction: 315,
     spread: 0.12,
     trail: { chars: "'`.", color: [190, 200, 225], life: 1.0, at: [[-9, 0]] },
     variants: [
-      { white: [226, 230, 240], black: [44, 46, 54], feather: [78, 82, 96], crown: [222, 42, 42] },
-      { white: [214, 220, 238], black: [50, 54, 62], feather: [88, 92, 106], crown: [210, 52, 52] },
-      { white: [172, 180, 196], black: [64, 68, 78], feather: [98, 104, 120], crown: [200, 56, 56] },
+      { white: [226, 230, 240], black: [64, 68, 80], feather: [86, 90, 104], crown: [222, 42, 42] },
+      { white: [214, 220, 238], black: [70, 74, 86], feather: [92, 96, 110], crown: [210, 52, 52] },
+      { white: [178, 186, 202], black: [74, 78, 90], feather: [100, 106, 122], crown: [200, 56, 56] },
     ],
-    prep(e) {
+    prep(e, sway, t, dt) {
+      // now and then a crane holds its wings out and glides
+      e.gliding = vnoise(t * 0.12, 0, e.seed) > 0.62;
+      if (e.gliding) {
+        e.phaseMod = 0;
+        e.phase += angleDiff(Math.round(e.phase / TAU) * TAU, e.phase) * Math.min(1, dt * 2.5);
+      }
       e.f = 0.55 + 0.45 * Math.cos(e.phase);
       e.span = 3.5 + 9.5 * e.f;
     },
     wobble(e, t) {
       return 0.08 * Math.sin(t * 0.5 + e.seed * 2);
     },
+    frame(e) {
+      e.line = slash(e.ang);
+    },
     sample(u, v, e) {
       const av = Math.abs(v);
       const P = e.pal;
-      if (u > 9.0 && u < 10.8 && av < 0.34) return hit([196, 186, 136]);
-      if (ell(u, v, 8.3, 0, 0.95, 0.78) < 1) return u > 8.3 && av < 0.42 ? hit(P.crown) : hit(P.black);
-      if (u > 2.3 && u <= 8.3 && av < 0.5) return hit(u > 4.6 ? P.black : P.white);
+      if (u > 9.3 && u < 11.4 && av < 0.5) return glyph(e.line, CR_BEAK, 1);
+      if (ell(u, v, 8.4, 0, 1.15, 0.95) < 1) return u > 8.3 && av < 0.45 ? hit(P.crown) : hit(P.black);
+      if (u > 2.3 && u <= 8.3 && av < thick(e, 0.55)) return hit(u > 4.6 ? P.black : P.white);
       if (ell(u, v, -1, 0, 3.8, 1.45) < 1) return hit(P.white, 1, 0.1);
       if (u < -4.4 && u > -6.0 && av < 0.9) return hit(P.black);
-      if (u <= -5.6 && u > -10.5 && Math.abs(av - 0.45) < 0.32) return glyph(":|", [130, 130, 136], 0.8);
+      // legs trail out behind
+      if (u <= -5.6 && u > -10.5 && Math.abs(av - 0.45) < 0.4) return glyph(e.line, CR_LEG, 0.85);
       if (av >= 1.1 && av < 1.1 + e.span) {
         const w = av - 1.1;
         const s = w / e.span;
@@ -413,31 +569,61 @@ const ANIMALS = [
     label: "Crab",
     swatch: [204, 82, 52],
     scale: 1.2,
-    radius: 11,
+    radius: 12.5,
     count: 10,
     speed: 2.8,
     turn: 2,
     phaseRate: 14,
     mode: "wander",
     hoverShy: true,
+    sideways: true,
+    gaitLock: true,
+    scene: "sand",
     rippleChars: ":.",
-    hint: "Tap near the crabs to startle them",
+    hint: "Click near the crabs to startle them",
+    tapHelp: "Startles nearby crabs: claws up, then a sideways scuttle.",
     retarget: [2, 6],
     direction: 90,
     spread: 1,
-    facing: Math.PI / 2,
-    trail: { chars: ":.;", color: [200, 160, 120], life: 1.6, at: [[0, -5], [0, 5]] },
+    trail: { chars: ":.;", color: [200, 160, 120], life: 1.6, at: [[0, -5], [0, 5]], when: (e) => e.walk > 0.2 },
     variants: [
       { shell: [204, 82, 52], dark: [120, 40, 26], claw: [226, 110, 70] },
       { shell: [226, 124, 48], dark: [140, 64, 26], claw: [240, 150, 80] },
       { shell: [170, 56, 50], dark: [96, 28, 26], claw: [200, 84, 70] },
+      { shell: [78, 104, 150], dark: [40, 54, 86], claw: [244, 196, 90], fiddler: true }, // fiddler crab
     ],
     prep(e, sway, t) {
-      const walk = 0.5 + 0.5 * Math.sin(t * 0.7 + e.seed * 11);
-      e.walk = e.scared > 0 ? 1 : walk > 0.3 ? walk : 0;
+      const scared = e.scared * settings.scare;
+      const w = 0.5 + 0.5 * Math.sin(t * 0.7 + e.seed * 11);
+      e.walk = scared > 0.05 ? 1 : smoothstep(0.2, 0.45, w) * w;
       e.speedMod = 1.3 * e.walk;
       e.phaseMod = e.walk;
-      e.open = 0.5 + 0.5 * Math.sin(t * 1.7 + e.seed * 4);
+      e.turnMod = e.walk > 0.1 ? 1 : 0; // only turn while walking
+      // claws open and close; held wide open when startled
+      e.open = scared > 0.05 ? 1 : 0.5 + 0.5 * Math.sin(t * 1.7 + e.seed * 4);
+      if (!e.pal.rim) e.pal.rim = mix(e.pal.shell, e.pal.dark, 0.45);
+    },
+    frame(e) {
+      // leg joints for this frame: [base u, base v, knee u, knee v, tip u, tip v] per leg
+      if (!e.leg) {
+        e.leg = new Float32Array(48);
+        e.legCh = new Array(8);
+      }
+      for (let i = 0; i < 8; i++) {
+        const side = i < 4 ? 1 : -1;
+        const n = i & 3;
+        // alternate legs step together; the two sides are a quarter cycle apart
+        const ph = e.phase + n * Math.PI + (side > 0 ? 0 : Math.PI / 2);
+        const ub = 1.1 - n * 1.45;
+        const o = i * 6;
+        e.leg[o] = ub;
+        e.leg[o + 1] = 4.4 - Math.abs(n - 1.5) * 0.2;
+        e.leg[o + 2] = ub * 1.25 + 0.3 + 0.25 * Math.cos(ph);
+        e.leg[o + 3] = 7.0 + 0.4 * Math.sin(ph);
+        e.leg[o + 4] = ub * 1.6 - 0.8 + 0.4 * Math.cos(ph);
+        e.leg[o + 5] = 9.6 + 0.8 * Math.sin(ph);
+        e.legCh[i] = slash(e.ang + Math.atan2(side * (e.leg[o + 5] - e.leg[o + 3]), e.leg[o + 4] - e.leg[o + 2]));
+      }
     },
     sample(u, v, e) {
       const av = Math.abs(v);
@@ -445,25 +631,237 @@ const ANIMALS = [
       const d = ell(u, v, 0, 0, 3.0, 5.0);
       if (d < 1 && u < 3.0) {
         if (vnoise(u * 0.7, v * 0.7 + 5, e.seed) > 0.72) return hit(P.dark);
-        if (d > 0.75) return hit(mix(P.shell, P.dark, 0.45));
+        if (d > 0.75) return hit(P.rim);
         return hit(P.shell, 1, 0.15, u > 1 && av < 2 ? 1.15 : 1);
       }
-      if (u >= 3.0 && u < 4.4 && Math.abs(av - 1.3) < 0.4) return u > 3.8 ? hit([20, 20, 20]) : hit(P.dark);
-      if (segDist(u, av, 2.2, 3.0, 4.2, 4.0) < 0.7) return hit(P.claw, 1, 0, 0.9);
-      if (ell(u, av, 5.6, 4.1, 1.9, 1.5) < 1) {
-        if (u > 5.9 && Math.abs(av - 4.1) < 0.5 * e.open) return false;
+      // eyes on stalks at the front edge of the shell
+      if (u >= 2.8 && u < 4.5 && Math.abs(av - 1.3) < 0.42) return u > 3.8 ? hit(INK) : hit(P.dark);
+      // claws (a fiddler has one huge claw)
+      const big = P.fiddler ? (v > 0 ? 1.5 : 0.7) : 1;
+      const cu = 4.2 + 1.4 * big;
+      if (segDist2(u, av, 2.2, 3.0, cu - 1.3 * big, 3.7) < sq(thick(e, 0.62 * Math.min(big, 1.2)))) return hit(P.claw, 1, 0, 0.9);
+      if (ell(u, av, cu, 4.1, 1.9 * big, 1.5 * big) < 1) {
+        // the pincer: a V-shaped gap that opens towards the tip
+        if (u > cu - 0.4 * big && Math.abs(av - 4.1) < (u - cu + 0.4 * big) * 0.6 * e.open) return false;
+        if (u > cu + 1.1 * big) return hit(P.dark, 1, 0.1, 1.2);
         return hit(P.claw, 1, 0.2);
       }
-      const side = v > 0 ? 0 : Math.PI;
-      for (let i = 0; i < 4; i++) {
-        const ub = 1.0 - i * 1.2;
-        const ab = 4.5 - Math.abs(i - 1.5) * 0.2;
-        const jig = 0.6 * Math.sin(e.phase + i * 1.9 + side);
-        const ku = ub * 1.3 + 0.3 + jig * 0.5;
-        const ut = ub * 1.85 - 0.6 + jig;
-        if (segDist(u, av, ub, ab, ku, 7.3) < 0.5) return hit(P.shell, 1, 0, 0.85);
-        if (segDist(u, av, ku, 7.3, ut, 9.8) < 0.45) return hit(P.dark, 1, 0, 1.15);
+      // legs: a solid upper segment, a line glyph for the thin lower one
+      const L = e.leg;
+      const base = v > 0 ? 0 : 4;
+      const uw = sq(thick(e, 0.42));
+      const lw = sq(thick(e, 0.5));
+      for (let n = 0; n < 4; n++) {
+        const o = (base + n) * 6;
+        if (segDist2(u, av, L[o], L[o + 1], L[o + 2], L[o + 3]) < uw) return hit(P.shell, 1, 0, 0.85);
+        if (segDist2(u, av, L[o + 2], L[o + 3], L[o + 4], L[o + 5]) < lw) return glyph(e.legCh[base + n], P.claw, 1, 0.95);
       }
+      return false;
+    },
+  },
+  {
+    id: "fireflies",
+    label: "Firefly",
+    swatch: [214, 236, 80],
+    radius: 4.6,
+    scale: 1.5,
+    count: 26,
+    speed: 1.8,
+    turn: 1.6,
+    phaseRate: 1.4,
+    mode: "wander",
+    sync: true,
+    scene: "dusk",
+    hint: "Click to make the fireflies flash together",
+    tapHelp: "Every firefly flashes at once, then they drift out of step again.",
+    retarget: [1.2, 3.5],
+    direction: 0,
+    spread: 1,
+    trail: { chars: "·.", color: [200, 230, 110], life: 0.9, at: [[-1.6, 0]], when: (e) => e.glow > 0.45 },
+    variants: [
+      { glow: [226, 255, 110], body: [74, 70, 52] },
+      { glow: [255, 236, 110], body: [80, 66, 46] },
+      { glow: [186, 255, 140], body: [64, 72, 54] },
+    ],
+    prep(e, sway, t) {
+      // a short flash, then a long dark spell; each firefly keeps its own rhythm
+      const q = cycle(e.phase);
+      const flash = q < 0.22 ? Math.sin((Math.PI * q) / 0.22) : 0;
+      e.glow = Math.min(1.2, (0.1 + 0.9 * flash) * (1 + 0.3 * mood.night));
+      e.speedMod = 0.6 + 0.6 * vnoise(t * 0.6, 0, e.seed);
+    },
+    sample(u, v, e) {
+      const P = e.pal;
+      const g = e.glow;
+      // the lantern at the tip of the abdomen
+      if (ell(u, v, -1.3, 0, 0.8, 0.72) < 1) return hit(P.glow, 1, 0.3, 0.3 + 0.7 * Math.min(1, g));
+      if (ell(u, v, 0.5, 0, 1.3, thick(e, 0.6)) < 1) return hit(P.body);
+      if (g > 0.3) {
+        const d = Math.hypot(u + 1.3, v);
+        if (d > 1.2 && d < 3.4) return glyph("·", FF_HALO, (g - 0.3) * (1 - (d - 1.2) / 2.2) * 1.2);
+      }
+      return false;
+    },
+  },
+  {
+    id: "minnows",
+    label: "Minnow",
+    swatch: [150, 176, 204],
+    radius: 5.5,
+    count: 44,
+    speed: 7,
+    turn: 3.2,
+    turnResp: 10,
+    phaseRate: 11,
+    mode: "school",
+    hoverShy: true,
+    zRange: [0.5, 1],
+    scene: "stream",
+    hint: "Click to flash the school apart",
+    tapHelp: "The school bursts apart from the click, then gathers again.",
+    direction: 20,
+    spread: 0.6,
+    trail: { chars: "·", color: [150, 180, 210], life: 0.6, at: [[-4, 0]] },
+    variants: [
+      { back: [96, 122, 156], side: [198, 212, 228] },
+      { back: [116, 116, 92], side: [228, 214, 160] },
+      { back: [56, 112, 172], side: [156, 212, 250] },
+    ],
+    prep(e, sway) {
+      e.amp = 0.35 * (0.4 + sway);
+      // turning fish catch the light
+      e.glint = Math.min(1, Math.abs(e.angVel || 0) * 0.45);
+    },
+    frame(e) {
+      // the "><>" tail: the fork opens away from the body
+      const c = Math.cos(e.ang);
+      const s = Math.sin(e.ang);
+      e.tail = Math.abs(c) >= Math.abs(s) ? (c > 0 ? ">" : "<") : s > 0 ? "v" : "^";
+    },
+    sample(u, v, e) {
+      if (u > 3.2 || u < -4.8) return false;
+      const P = e.pal;
+      const vv = v - e.amp * Math.sin(e.phase - u * 0.7) * clamp((1 - u) / 4, 0, 1);
+      const av = Math.abs(vv);
+      if (u > -3) {
+        const hw = Math.max(0.85 * Math.sqrt(Math.max(0, 1 - sq((u + 0.2) / 3.2))), u > -2.6 ? 0.5 / e.k : 0);
+        if (av >= hw) return false;
+        return hit(av < hw * 0.45 && u < 1.6 ? P.back : P.side, 1, 0.25, 1 + 0.35 * e.glint);
+      }
+      if (av < 1.2) return glyph(e.tail, P.side, 0.85);
+      return false;
+    },
+  },
+  {
+    id: "turtles",
+    label: "Turtle",
+    swatch: [56, 168, 130],
+    scale: 1.25,
+    radius: 13,
+    count: 6,
+    speed: 2.6,
+    turn: 0.5,
+    phaseRate: 1.9,
+    mode: "flow",
+    gaitLock: true,
+    scareFloor: 0,
+    scene: "reef",
+    hint: "Click to make the turtles tuck in and glide",
+    tapHelp: "Nearby turtles tuck their flippers in and glide away.",
+    onScare(e) {
+      e.tuck = 1;
+    },
+    direction: 20,
+    spread: 0.35,
+    trail: { chars: "°o.", color: [150, 200, 220], life: 1.6, at: [[-7, 0]] },
+    variants: [
+      { shell: [104, 118, 64], plate: [138, 148, 82], seam: [56, 64, 38], skin: [130, 148, 110], spot: [88, 102, 74] }, // green
+      { shell: [150, 98, 46], plate: [192, 138, 68], seam: [72, 44, 24], skin: [152, 142, 114], spot: [98, 88, 66] }, // hawksbill
+      { shell: [146, 84, 56], plate: [178, 112, 72], seam: [76, 40, 28], skin: [174, 142, 112], spot: [122, 94, 72] }, // loggerhead
+    ],
+    prep(e, sway, t, dt) {
+      e.tuck = Math.max(0, (e.tuck || 0) - dt / 2.8);
+      const tk = smoothstep(0, 0.3, e.tuck);
+      // both front flippers sweep from forward to back together; tucked flat when gliding
+      e.fa = lerp(1.25 + 0.75 * Math.sin(e.phase), 2.75, tk);
+      e.ra = lerp(2.3 + 0.25 * Math.sin(e.phase + Math.PI), 2.9, tk);
+      e.phaseMod = 1 - tk;
+      e.speedMod = lerp(0.5 + 0.7 * Math.max(0, Math.cos(e.phase)), 0.6 + 1.4 * e.tuck, tk);
+      e.bob = 0.35 * Math.sin(e.phase * 0.5 + e.seed);
+      e.fc = Math.cos(e.fa);
+      e.fs = Math.sin(e.fa);
+      e.rc = Math.cos(e.ra);
+      e.rs = Math.sin(e.ra);
+    },
+    wobble(e, t) {
+      return 0.25 * Math.sin(t * 0.21 + e.seed * 2);
+    },
+    sample(u, v, e) {
+      const P = e.pal;
+      const av = Math.abs(v);
+      // head and neck, nodding a little
+      const hv = v - e.bob;
+      if (ell(u, hv, 7.0, 0, 1.9, 1.45) < 1) {
+        if (u > 7.4 && u < 8.3 && Math.abs(Math.abs(hv) - 0.85) < 0.38) return hit(INK);
+        return hit(P.skin, 1, 0.15);
+      }
+      if (u > 4.4 && u < 6 && Math.abs(hv) < 1.1) return hit(P.skin, 1, 0, 0.9);
+      // shell: rows of plates with dark seams, offset like bricks
+      const d = sq(u / 5.8) + sq(v / 4.7);
+      if (d < 1) {
+        if (d > 0.84) return hit(P.seam, 1, 0.1, 1.25);
+        const x = u * 0.5 + (av < 1.7 ? 0 : 0.5);
+        const fx = x - Math.round(x);
+        if (Math.abs(fx) < 0.11 || Math.abs(av - 1.7) < 0.22) return hit(P.seam);
+        return hit(vnoise(u * 0.8, v * 0.8, e.seed) > 0.6 ? P.plate : P.shell, 1, 0.2, 1.05 - Math.abs(fx) * 0.3);
+      }
+      return flipper(u, av, 2.6, 3.6, e.fc, e.fs, 6.4, 1.25, P, e) || flipper(u, av, -4.0, 2.8, e.rc, e.rs, 2.8, 0.85, P, e);
+    },
+  },
+  {
+    id: "hummingbirds",
+    label: "Hummingbird",
+    swatch: [150, 100, 250],
+    radius: 9,
+    scale: 1.3,
+    count: 7,
+    speed: 10,
+    turn: 6,
+    turnResp: 18,
+    phaseRate: 60,
+    mode: "wander",
+    hoverShy: true,
+    scene: "garden",
+    hint: "Click to make the hummingbirds zip away",
+    tapHelp: "Nearby hummingbirds zip away. They hover, then dart.",
+    retarget: [0.8, 2],
+    direction: 0,
+    spread: 1,
+    trail: { chars: "·'", color: [190, 170, 250], life: 0.7, at: [[-5, 0]], when: (e) => e.darting },
+    variants: [
+      { back: [48, 186, 120], throat: [226, 40, 84], belly: [206, 214, 206], wing: [172, 192, 204] }, // ruby-throated
+      { back: [132, 88, 238], throat: [72, 200, 240], belly: [196, 186, 226], wing: [182, 172, 222] }, // violet
+      { back: [224, 122, 54], throat: [252, 82, 52], belly: [238, 212, 182], wing: [204, 184, 162] }, // rufous
+    ],
+    prep(e, sway, t) {
+      hoverDart(e, t, [0.8, 2.4], [0.18, 0.4], 4);
+      e.hop = e.darting ? 0 : 0.04 * Math.sin(t * 5 + e.seed); // a gentle bob while hovering
+    },
+    frame(e) {
+      e.line = slash(e.ang);
+    },
+    sample(u, v, e) {
+      const P = e.pal;
+      const av = Math.abs(v);
+      if (u > 3.7 && u < 7.6 && av < 0.5) return glyph(e.line, HB_BEAK, 1);
+      if (ell(u, v, 2.7, 0, 1.2, 1.05) < 1) return u > 2.9 || av > 0.6 ? hit(P.throat, 1, 0.4) : hit(P.back, 1, 0.3);
+      if (ell(u, v, -0.2, 0, 2.6, 1.15) < 1) return hit(av > 0.75 ? P.belly : P.back, 1, 0.5);
+      if (u < -2.5 && u > -4.9 && av < 0.5 + (-2.5 - u) * 0.38) return u < -4.3 ? hit(P.belly, 0.9) : hit(HB_TAIL);
+      // wings beat too fast to see: a blur of glyphs fanned out either side
+      const wu = u - 0.6;
+      const wv = av - 0.6;
+      const r = Math.hypot(wu, wv);
+      if (r > 0.8 && r < 5.6 && Math.abs(Math.atan2(wu, wv)) < 0.75) return glyph("~-=~", P.wing, 0.55 - r * 0.05);
       return false;
     },
   },
@@ -492,6 +890,9 @@ const DEFAULTS = {
   fps: 60, // 0 = as fast as the display refreshes
   batterySaver: true,
   idle: 3, // minutes without input before the animation pauses; 0 = never
+  still: false, // animation paused by hand (P key)
+  scenery: true,
+  timeOfDay: true,
   density: 1,
   speed: 1,
   size: 1,
@@ -515,7 +916,8 @@ async function loadSettings() {
   try {
     if (hasChromeStorage) {
       const res = await chrome.storage.sync.get(STORAGE_KEY);
-      saved = res[STORAGE_KEY] || null;
+      // a copy is kept locally when sync refuses to save (quota, sync off)
+      saved = res[STORAGE_KEY] || (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY] || null;
     } else {
       saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     }
@@ -572,7 +974,10 @@ function saveSettings() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
-      if (hasChromeStorage) chrome.storage.sync.set({ [STORAGE_KEY]: settings });
+      if (hasChromeStorage) {
+        const copy = structuredClone(settings);
+        chrome.storage.sync.set({ [STORAGE_KEY]: copy }).catch(() => chrome.storage.local.set({ [STORAGE_KEY]: copy }));
+      }
       else localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
     } catch {
       /* storage is best effort */
@@ -582,64 +987,55 @@ function saveSettings() {
 
 /* =========================================================================
    Theme
-   The scene is always worked out in dark colours. In light mode each colour
-   is mapped like ink on paper: its lightness is flipped (the dark background
-   becomes light, bright animals become deep colours) while its hue is kept.
-   Animals are drawn into a buffer first, so a finished frame is converted
-   in one pass; glyphs drawn on top convert their own colour.
+   Dark: animals glow on a near-black ground. Light: the same animals in
+   their natural colours on paper, a touch deeper so pale ones still read,
+   with a soft shadow down and to the right. Thin glyph strokes use darker
+   ink on paper so they stay legible.
    ========================================================================= */
+
+const $ = (id) => document.getElementById(id);
 
 const THEME_KEY = "asciiNewtab.theme";
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-let light = false;
+// theme-init.js has already set data-theme from the last-used theme
+let light = document.documentElement.dataset.theme === "light";
 
-const BG = [13, 16, 22];
-const BG_MEAN = (BG[0] + BG[1] + BG[2]) / 3;
-const LIGHT_CHROMA = 1.25; // pale colours read weaker on white: add a little saturation
+const BG_DARK = [13, 16, 22];
+const BG_LIGHT = [234, 237, 243];
+const theme = (dark, lightC) => (light ? lightC : dark);
 
-// dark-theme lightness (channel mean) -> light-theme lightness. Anything as dark
-// as the background or darker just flips; brighter colours follow a curve that
-// gives midtones more ink, so far-off animals don't wash out to pastel.
-const LIGHT_LUT = new Float32Array(256);
-for (let m = 0; m < 256; m++) {
-  const x = (m - BG_MEAN) / (255 - BG_MEAN);
-  LIGHT_LUT[m] = x <= 0 ? 255 - m : (255 - BG_MEAN) * (1 - Math.pow(x, 0.65));
-}
-
-// writes the light-theme version of (r, g, b) into `lit`
+// keeps the hue, adds a little saturation and scales the lightness by k
 const lit = [0, 0, 0];
-function lighten(r, g, b) {
+function natural(r, g, b, k) {
   const m = (r + g + b) / 3;
-  const to = LIGHT_LUT[clamp(m, 0, 255) | 0];
-  lit[0] = clamp(to + (r - m) * LIGHT_CHROMA, 0, 255) | 0;
-  lit[1] = clamp(to + (g - m) * LIGHT_CHROMA, 0, 255) | 0;
-  lit[2] = clamp(to + (b - m) * LIGHT_CHROMA, 0, 255) | 0;
+  lit[0] = clamp((m + (r - m) * 1.12) * k, 0, 255) | 0;
+  lit[1] = clamp((m + (g - m) * 1.12) * k, 0, 255) | 0;
+  lit[2] = clamp((m + (b - m) * 1.12) * k, 0, 255) | 0;
   return lit;
 }
 
-function toLight(c) {
-  return [...lighten(c[0], c[1], c[2])];
-}
-
-// a CSS colour for the canvas, in the current theme
-function rgba(r, g, b, a) {
+// Glyph fill styles, cached: colours are rounded to steps of 8 and alpha to
+// 1/16, so a frame reuses a few dozen strings instead of building thousands.
+const styleCache = new Map();
+function ink(r, g, b, a) {
   if (light) {
-    lighten(r, g, b);
+    natural(r, g, b, 0.62);
     r = lit[0];
     g = lit[1];
     b = lit[2];
+  } else {
+    r = clamp(r, 0, 255) | 0;
+    g = clamp(g, 0, 255) | 0;
+    b = clamp(b, 0, 255) | 0;
   }
-  return `rgba(${clamp(r, 0, 255) | 0},${clamp(g, 0, 255) | 0},${clamp(b, 0, 255) | 0},${a.toFixed(3)})`;
-}
-
-// converts a finished frame buffer (ABGR pixels) to the light theme in place
-function lightenBuffer(buf, transparent) {
-  for (let i = 0; i < buf.length; i++) {
-    const p = buf[i];
-    if (transparent && p >>> 24 === 0) continue;
-    lighten(p & 255, (p >>> 8) & 255, (p >>> 16) & 255);
-    buf[i] = (p & 0xff000000) | (lit[2] << 16) | (lit[1] << 8) | lit[0];
+  const aq = clamp(Math.round(a * 16), 0, 16);
+  const key = ((r >> 3) << 15) | ((g >> 3) << 10) | ((b >> 3) << 5) | aq;
+  let s = styleCache.get(key);
+  if (s === undefined) {
+    s = `rgba(${(r >> 3) << 3},${(g >> 3) << 3},${(b >> 3) << 3},${aq / 16})`;
+    styleCache.set(key, s);
   }
+  return s;
 }
 
 function resolveTheme(pref) {
@@ -647,17 +1043,9 @@ function resolveTheme(pref) {
   return darkQuery.matches ? "dark" : "light";
 }
 
-function setThemeAttr(theme) {
-  light = theme === "light";
-  document.documentElement.dataset.theme = theme;
-}
-
-// Settings load asynchronously, so start from the theme used last time to
-// avoid a dark flash on a light new tab (or the other way round).
-try {
-  setThemeAttr(resolveTheme(localStorage.getItem(THEME_KEY)));
-} catch {
-  setThemeAttr(resolveTheme("auto"));
+function setThemeAttr(t) {
+  light = t === "light";
+  document.documentElement.dataset.theme = t;
 }
 
 function applyTheme() {
@@ -669,8 +1057,9 @@ function applyTheme() {
     /* best effort */
   }
   if (light !== wasLight && R.W) {
+    buildScene(false);
     drawOverlay();
-    wake(); // repaint a paused frame
+    redraw();
   }
 }
 
@@ -678,16 +1067,16 @@ function applyTheme() {
    Renderer
    ========================================================================= */
 
-const world = document.getElementById("world");
-const bokehCanvas = document.getElementById("bokeh");
+const world = $("world");
+const bokehCanvas = $("bokeh");
 const ctx = world.getContext("2d", { alpha: false });
 const bctx = bokehCanvas.getContext("2d");
 
-const BG_PACKED = (255 << 24) | (BG[2] << 16) | (BG[1] << 8) | BG[0];
+const pack = (r, g, b) => (255 << 24) | ((clamp(b, 0, 255) | 0) << 16) | ((clamp(g, 0, 255) | 0) << 8) | (clamp(r, 0, 255) | 0);
 
 // an opaque canvas starts out black: paint the background until the first frame
 function clearWorld() {
-  ctx.fillStyle = rgba(BG[0], BG[1], BG[2], 1);
+  ctx.fillStyle = `rgb(${theme(BG_DARK, BG_LIGHT)})`;
   ctx.fillRect(0, 0, world.width, world.height);
 }
 clearWorld();
@@ -711,16 +1100,29 @@ const R = {
   bimg: null,
   bbuf: null,
   overlay: document.createElement("canvas"),
-  occ: null,
+  occ: null, // per cell: draw order of the animal covering it, or -1
+  shadow: null, // per cell: how strongly it casts a shadow (light theme)
+  zone: null, // per cell: 1, or less behind the clock and search box
+  zoneRect: null,
   tLife: null,
   tChar: null,
   tCol: null,
   font: "",
+  // scene
+  sceneBuf: null,
+  scenePrev: null,
+  sceneMix: 1,
+  sceneGlyphs: [],
+  over: [], // cells drawn above the animals (lily pads over the koi)
+  particles: [],
+  clouds: [],
 };
 R.loCtx = R.lo.getContext("2d");
 R.bloCtx = R.blo.getContext("2d");
 
 function resize() {
+  const oldW = R.W;
+  const oldH = R.H;
   R.dpr = window.devicePixelRatio || 1;
   R.W = Math.round(window.innerWidth * R.dpr);
   R.H = Math.round(window.innerHeight * R.dpr);
@@ -728,6 +1130,21 @@ function resize() {
   R.line = Math.max(1, Math.round(R.dpr));
   R.cols = Math.ceil(R.W / R.cell) + 1;
   R.rows = Math.ceil(R.H / R.cell) + 1;
+
+  // Spread the animals over the new area. A tab can open at zero size
+  // (prerendered or minimised); without this they would all start bunched
+  // in one corner, and a window that grows would leave the new part empty.
+  if ((oldW !== R.W || oldH !== R.H) && R.W && R.H) {
+    for (const e of entities.concat(bokehs)) {
+      if (!oldW || !oldH) {
+        e.x = rand(0, R.W);
+        e.y = rand(0, R.H);
+      } else {
+        e.x *= R.W / oldW;
+        e.y *= R.H / oldH;
+      }
+    }
+  }
 
   for (const c of [world, bokehCanvas]) {
     c.width = R.W;
@@ -744,12 +1161,56 @@ function resize() {
 
   const n = R.cols * R.rows;
   R.occ = new Int16Array(n);
+  R.shadow = new Float32Array(n);
+  R.zone = new Float32Array(n);
   R.tLife = new Float32Array(n);
   R.tChar = new Uint8Array(n);
   R.tCol = new Uint8Array(n * 3);
+  R.sceneBuf = new Uint32Array(n);
+  R.scenePrev = new Uint32Array(n);
+  R.sceneMix = 1;
 
   R.font = `600 ${Math.round(R.cell * 1.02)}px "Geist Mono", ui-monospace, monospace`;
+  updateZone(false);
+  buildScene(false);
   drawOverlay();
+}
+
+// Cells behind the clock, greeting and search box draw their animals fainter,
+// so the text stays readable whatever swims past.
+const ZONE_MIN = 0.5;
+function updateZone(redrawOverlay = true) {
+  const z = R.zone;
+  if (!z) return;
+  z.fill(1);
+  R.zoneRect = null;
+  const a = document.querySelector(".masthead")?.getBoundingClientRect();
+  const b = $("composer")?.getBoundingClientRect();
+  if (!a || !b || !b.width) return;
+  const x0 = Math.min(a.left, b.left);
+  const x1 = Math.max(a.right, b.right);
+  const k = R.dpr / R.cell;
+  const cx = ((x0 + x1) / 2) * k;
+  const cy = ((a.top + b.bottom) / 2) * k;
+  const rx = ((x1 - x0) / 2 + 60) * k;
+  const ry = ((b.bottom - a.top) / 2 + 40) * k;
+  R.zoneRect = { cx, cy, rx, ry };
+  const i0 = Math.max(0, Math.floor(cx - rx * 1.3));
+  const i1 = Math.min(R.cols - 1, Math.ceil(cx + rx * 1.3));
+  const j0 = Math.max(0, Math.floor(cy - ry * 1.3));
+  const j1 = Math.min(R.rows - 1, Math.ceil(cy + ry * 1.3));
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const d = sq((i + 0.5 - cx) / rx) + sq((j + 0.5 - cy) / ry);
+      z[j * R.cols + i] = lerp(ZONE_MIN, 1, smoothstep(0.45, 1.6, d));
+    }
+  }
+  if (redrawOverlay) drawOverlay();
+}
+
+function inZone(i, j, pad = 1.15) {
+  const z = R.zoneRect;
+  return z && sq((i - z.cx) / z.rx) + sq((j - z.cy) / z.ry) < pad;
 }
 
 function drawOverlay() {
@@ -758,14 +1219,653 @@ function drawOverlay() {
   o.height = R.H;
   const g = o.getContext("2d");
   g.clearRect(0, 0, R.W, R.H);
-  g.fillStyle = rgba(5, 6, 9, 0.94);
+  // the gaps between cells: darker than the ground at night, lighter on paper
+  g.fillStyle = light ? "rgba(250,251,253,0.8)" : "rgba(5,6,9,0.94)";
   for (let i = 0; i <= R.cols; i++) g.fillRect(i * R.cell, 0, R.line, R.H);
   for (let j = 0; j <= R.rows; j++) g.fillRect(0, j * R.cell, R.W, R.line);
   const rg = g.createRadialGradient(R.W / 2, R.H * 0.45, Math.min(R.W, R.H) * 0.2, R.W / 2, R.H * 0.5, Math.hypot(R.W, R.H) * 0.62);
-  rg.addColorStop(0, rgba(0, 0, 0, 0));
-  rg.addColorStop(1, rgba(0, 0, 0, 0.55));
+  rg.addColorStop(0, "rgba(0,0,0,0)");
+  rg.addColorStop(1, light ? "rgba(40,50,70,0.12)" : "rgba(0,0,0,0.55)");
   g.fillStyle = rg;
   g.fillRect(0, 0, R.W, R.H);
+  // a soft scrim behind the text
+  const z = R.zoneRect;
+  if (z) {
+    const rx = z.rx * R.cell;
+    g.save();
+    g.translate(z.cx * R.cell, z.cy * R.cell);
+    g.scale(1, z.ry / z.rx);
+    const sg = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+    const c = light ? "240,242,247" : "8,10,14";
+    sg.addColorStop(0, `rgba(${c},${light ? 0.42 : 0.4})`);
+    sg.addColorStop(0.6, `rgba(${c},${light ? 0.24 : 0.22})`);
+    sg.addColorStop(1, `rgba(${c},0)`);
+    g.fillStyle = sg;
+    g.fillRect(-rx, -rx, rx * 2, rx * 2);
+    g.restore();
+  }
+}
+
+// draws a still frame when the loop isn't running (paused, or after a resize)
+function redraw() {
+  if (!rafId && R.W && R.H) render(0);
+}
+
+/* =========================================================================
+   Scenes
+   Each animal has a backdrop. It is rebuilt only when the window, theme,
+   animal or time of day changes: solid parts go into R.sceneBuf, which is
+   copied under every frame; a few glyphs and drifting particles are drawn
+   on top of it, behind the animals.
+   ========================================================================= */
+
+// a seeded random stream, so a scene looks the same each time it is rebuilt
+let sSeed = 1;
+function srand(a = 0, b = 1) {
+  sSeed = (sSeed * 16807) % 2147483647;
+  return a + ((sSeed - 1) / 2147483646) * (b - a);
+}
+const spick = (arr) => arr[(srand() * arr.length) | 0];
+
+function sBlend(i, j, c, a) {
+  if (i < 0 || j < 0 || i >= R.cols || j >= R.rows || a <= 0) return;
+  const idx = j * R.cols + i;
+  const p = R.sceneBuf[idx];
+  R.sceneBuf[idx] = pack(lerp(p & 255, c[0], a), lerp((p >>> 8) & 255, c[1], a), lerp((p >>> 16) & 255, c[2], a));
+}
+
+// a scene glyph; `move` is "sway" (reeds lean back and forth), "wave"
+// (seagrass) or "twinkle" (stars)
+function sGlyph(i, j, ch, c, a, move = null) {
+  if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) return;
+  R.sceneGlyphs.push({ i, j, ch, c, a, move, ph: srand(0, TAU) });
+}
+
+function sDisc(ci, cj, r, c, a, soft = 0.3) {
+  for (let j = Math.floor(cj - r); j <= Math.ceil(cj + r); j++) {
+    for (let i = Math.floor(ci - r); i <= Math.ceil(ci + r); i++) {
+      const d = Math.hypot(i + 0.5 - ci, j + 0.5 - cj) / r;
+      if (d < 1) sBlend(i, j, c, a * (1 - smoothstep(1 - soft, 1, d)));
+    }
+  }
+}
+
+// scale for decor so it keeps roughly the same size whatever the cell size
+const decorScale = () => clamp(9 / settings.cell, 0.6, 1.4);
+
+const DECOR = {
+  grass(maxH, col, tip, a) {
+    for (let i = 0; i < R.cols; i++) {
+      const h = Math.round(vnoise(i * 0.18, 3, 5) * maxH * 1.4 * srand(0.6, 1));
+      for (let d = 0; d < h; d++) sBlend(i, R.rows - 1 - d, col, a * (1 - d / (h + 1)));
+      if (h > 0 && srand() < 0.5) sGlyph(i, R.rows - 1 - h, srand() < 0.5 ? "'" : ",", tip, Math.min(1, a + 0.25));
+    }
+  },
+  flowers(n) {
+    const cols = [[230, 110, 160], [240, 210, 80], [232, 234, 242], [176, 124, 244]];
+    for (let q = 0; q < n; q++) {
+      const i = Math.floor(srand(0, R.cols));
+      const j = Math.floor(srand(R.rows * 0.45, R.rows - 2));
+      if (inZone(i, j)) continue;
+      sBlend(i, j, spick(cols), theme(0.4, 0.55));
+      sBlend(i, j + 1, theme([50, 110, 60], [110, 170, 110]), 0.3);
+    }
+  },
+  blossoms(n) {
+    const cols = [[226, 52, 88], [246, 120, 170], [250, 150, 50], [168, 96, 236], [240, 80, 60]];
+    const s = decorScale();
+    for (let q = 0; q < n; q++) {
+      const side = srand() < 0.5;
+      const i = Math.floor(side ? srand(0, R.cols) : srand() < 0.5 ? srand(0, R.cols * 0.18) : srand(R.cols * 0.82, R.cols));
+      const j = Math.floor(side ? srand(R.rows * 0.66, R.rows - 3) : srand(R.rows * 0.3, R.rows - 3));
+      if (inZone(i, j, 1.4)) continue;
+      // stem down to the ground, a leaf or two, then the flower head
+      const stem = theme([46, 100, 58], [100, 160, 100]);
+      for (let y = j + 1; y < R.rows; y++) sBlend(i, y, stem, 0.35);
+      sBlend(i + 1, Math.floor(lerp(j, R.rows, 0.5)), stem, 0.4);
+      sBlend(i - 1, Math.floor(lerp(j, R.rows, 0.7)), stem, 0.4);
+      const c = spick(cols);
+      const r = 1.6 * s;
+      sDisc(i + 0.5, j + 0.5, r, c, theme(0.5, 0.65), 0.2);
+      sBlend(i, j, [250, 214, 90], 0.75);
+    }
+  },
+  pads(n, above) {
+    const s = decorScale();
+    const pad = theme([30, 72, 44], [132, 182, 120]);
+    const vein = theme([22, 54, 34], [108, 160, 100]);
+    const rim = theme([44, 92, 56], [156, 200, 140]);
+    for (let q = 0; q < n * 3 && n > 0; q++) {
+      const ci = srand(0, R.cols);
+      const cj = srand(0, R.rows);
+      const r = srand(2.4, 4.4) * s;
+      if (inZone(ci, cj, 1.6)) continue;
+      n--;
+      const notch = srand(0, TAU);
+      const lotus = srand() < 0.35;
+      for (let j = Math.floor(cj - r); j <= Math.ceil(cj + r); j++) {
+        for (let i = Math.floor(ci - r); i <= Math.ceil(ci + r); i++) {
+          if (i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+          const dx = i + 0.5 - ci;
+          const dy = j + 0.5 - cj;
+          const d = Math.hypot(dx, dy) / r;
+          if (d >= 1) continue;
+          const ang = Math.atan2(dy, dx);
+          if (d > 0.15 && Math.abs(angleDiff(ang, notch)) < 0.3) continue; // the notch
+          let c = d > 0.78 ? rim : pad;
+          if (d > 0.2 && Math.abs(angleDiff(ang * 4.5, 0)) < 0.25) c = vein;
+          if (lotus && d < 0.35) c = d < 0.15 ? [250, 220, 120] : [240, 150, 190];
+          if (above) R.over.push(j * R.cols + i, pack(c[0], c[1], c[2]));
+          else sBlend(i, j, c, 0.9);
+        }
+      }
+    }
+  },
+  reeds(n, x0, x1, hMin, hMax) {
+    const stem = theme([70, 110, 70], [90, 130, 84]);
+    const head = theme([96, 62, 40], [128, 86, 56]);
+    for (let q = 0; q < n; q++) {
+      const i = Math.floor(srand(x0, x1) * R.cols);
+      const h = Math.floor(srand(hMin, hMax) * R.rows);
+      for (let d = 1; d <= h; d++) sGlyph(i, R.rows - d, "|", stem, 0.55, d > h - 4 ? "sway" : null);
+      if (srand() < 0.6) for (let d = 0; d < 3; d++) sBlend(i, R.rows - h + 1 + d, head, 0.85);
+    }
+  },
+  waterline(f) {
+    const top = Math.floor(R.rows * f);
+    const water = theme([14, 38, 50], [192, 218, 228]);
+    for (let j = top; j < R.rows; j++) for (let i = 0; i < R.cols; i++) sBlend(i, j, water, 0.55);
+    for (let i = 0; i < R.cols; i++) if (srand() < 0.4) sGlyph(i, top, "~", [150, 200, 220], 0.35);
+  },
+  mountains() {
+    const far = theme([20, 25, 40], [208, 216, 232]);
+    const near = theme([15, 18, 28], [190, 200, 218]);
+    for (let i = 0; i < R.cols; i++) {
+      const h1 = R.rows * (0.16 + 0.1 * vnoise(i * 0.035, 0, 9) + 0.03 * vnoise(i * 0.15, 0, 4));
+      const h2 = R.rows * (0.08 + 0.07 * vnoise(i * 0.05 + 30, 0, 3) + 0.02 * vnoise(i * 0.2, 1, 4));
+      for (let j = R.rows - Math.floor(h1); j < R.rows; j++) sBlend(i, j, far, 0.75);
+      for (let j = R.rows - Math.floor(h2); j < R.rows; j++) sBlend(i, j, near, 0.85);
+    }
+  },
+  treeline() {
+    const c = theme([5, 8, 9], [160, 172, 168]);
+    for (let i = 0; i < R.cols; i++) {
+      const hill = 0.06 + 0.05 * vnoise(i * 0.04, 0, 8);
+      const crown = 0.08 * Math.max(0, Math.sin(i * 0.22 + vnoise(i * 0.1, 0, 2) * 4)) * vnoise(i * 0.07, 2, 6);
+      const h = Math.floor(R.rows * (hill + crown));
+      for (let j = R.rows - h; j < R.rows; j++) sBlend(i, j, c, theme(0.92, 0.5));
+    }
+  },
+  speckle(amount) {
+    for (let j = 0; j < R.rows; j++) {
+      for (let i = 0; i < R.cols; i++) {
+        const h = hash2(i, j, 17);
+        if (h < amount) sBlend(i, j, theme([40, 34, 28], [210, 196, 170]), 0.5);
+        else if (h > 1 - amount) sBlend(i, j, theme([34, 30, 26], [250, 244, 230]), 0.6);
+        // faint ripple marks left by the tide
+        if (Math.sin(j * 0.9 + vnoise(i * 0.06, j * 0.06, 3) * 7) > 0.94) sBlend(i, j, theme([8, 6, 5], [214, 200, 176]), 0.35);
+      }
+    }
+  },
+  pebbles(n, small) {
+    const cols = theme(
+      [[40, 38, 36], [48, 42, 34], [34, 38, 42], [52, 48, 44]],
+      [[196, 190, 180], [206, 196, 178], [184, 190, 196], [214, 208, 196]],
+    );
+    const s = decorScale();
+    for (let q = 0; q < n; q++) {
+      const i = srand(0, R.cols);
+      const j = srand(0, R.rows);
+      if (!small && inZone(i, j, 1.3)) continue;
+      sDisc(i, j, srand(0.6, small ? 1.6 : 1.4) * s, spick(cols), small ? srand(0.25, 0.5) : 0.7, 0.4);
+    }
+  },
+  shells(n) {
+    for (let q = 0; q < n; q++) {
+      const i = Math.floor(srand(0, R.cols));
+      const j = Math.floor(srand(0, R.rows));
+      if (inZone(i, j, 1.3)) continue;
+      sGlyph(i, j, spick(["@", "o", "°", "%"]), [228, 206, 184], 0.45);
+    }
+  },
+  caustics(a) {
+    for (let j = 0; j < R.rows; j++) {
+      for (let i = 0; i < R.cols; i++) {
+        const v = Math.abs(vnoise(i * 0.09, j * 0.09, 21) - vnoise(i * 0.05 + 7, j * 0.05, 22));
+        if (v < 0.035) sBlend(i, j, theme([60, 120, 130], [250, 255, 255]), a);
+      }
+    }
+  },
+  rays(a) {
+    for (let j = 0; j < R.rows; j++) {
+      const fade = 1 - j / R.rows;
+      for (let i = 0; i < R.cols; i++) {
+        const s = Math.sin((i + j * 0.55) * 0.1 + vnoise(i * 0.02, 0, 5) * 3);
+        if (s > 0.6) sBlend(i, j, theme([90, 150, 190], [255, 255, 255]), a * fade * (s - 0.6) * 2.5);
+      }
+    }
+  },
+  corals(n) {
+    const cols = [[232, 110, 120], [240, 150, 80], [170, 110, 220], [236, 196, 90]];
+    for (let q = 0; q < n; q++) {
+      const ci = srand(0, R.cols);
+      const cj = R.rows - srand(1, R.rows * 0.12);
+      const c = spick(cols);
+      for (let b = 0; b < 4; b++) sDisc(ci + srand(-2.5, 2.5), cj - srand(0, 3), srand(1, 2.4) * decorScale(), c, theme(0.32, 0.45), 0.4);
+    }
+  },
+  seagrass(n) {
+    const c = theme([80, 150, 110], [70, 130, 96]);
+    for (let q = 0; q < n; q++) {
+      const i = Math.floor(srand(0, R.cols));
+      const h = Math.floor(srand(3, 8));
+      for (let d = 1; d <= h; d++) sGlyph(i, R.rows - d, ")", c, 0.5, "wave");
+    }
+  },
+  stars(n) {
+    for (let q = 0; q < n; q++) {
+      const i = Math.floor(srand(0, R.cols));
+      const j = Math.floor(srand(0, R.rows * 0.55));
+      if (inZone(i, j, 1.2)) continue;
+      const big = srand() < 0.08;
+      sGlyph(i, j, big ? "+" : srand() < 0.5 ? "." : "·", [214, 224, 255], big ? 0.8 : srand(0.35, 0.7), "twinkle");
+    }
+  },
+};
+
+// Grounds go from `top` to `bottom`; `tex` adds a little cell-to-cell grain.
+// `water` scenes take the time of day more gently.
+const SCENES = {
+  meadow: {
+    ground: { dark: [[12, 16, 26], [14, 22, 20]], light: [[234, 240, 248], [224, 236, 220]] },
+    tex: 3,
+    sky: true,
+    particles: { pollen: 14 },
+    decor(D) {
+      D.flowers(70);
+      D.grass(5, theme([34, 80, 46], [110, 170, 106]), [120, 200, 110], 0.4);
+    },
+  },
+  pond: {
+    ground: { dark: [[9, 21, 28], [8, 16, 22]], light: [[214, 232, 236], [202, 224, 230]] },
+    tex: 4,
+    water: true,
+    particles: { glint: 10 },
+    decor(D) {
+      D.caustics(0.12);
+      D.pads(7, true);
+    },
+  },
+  deep: {
+    ground: { dark: [[12, 28, 48], [4, 7, 14]], light: [[210, 230, 244], [178, 202, 226]] },
+    tex: 2,
+    water: true,
+    particles: { snow: 34, bubble: 9 },
+    decor(D) {
+      D.rays(0.07);
+    },
+  },
+  reeds: {
+    ground: { dark: [[11, 16, 24], [10, 20, 24]], light: [[234, 240, 246], [212, 230, 232]] },
+    tex: 3,
+    sky: true,
+    particles: { glint: 8 },
+    decor(D) {
+      D.waterline(0.74);
+      D.reeds(16, 0, 1, 0.12, 0.3);
+    },
+  },
+  lilies: {
+    ground: { dark: [[10, 20, 18], [9, 17, 16]], light: [[214, 230, 220], [204, 224, 214]] },
+    tex: 4,
+    water: true,
+    particles: { glint: 8 },
+    decor(D) {
+      D.caustics(0.08);
+      D.pads(9, false);
+      D.reeds(8, 0, 0.1, 0.15, 0.45);
+      D.reeds(8, 0.9, 1, 0.15, 0.45);
+    },
+  },
+  sky: {
+    ground: { dark: [[13, 19, 34], [20, 23, 33]], light: [[204, 222, 244], [236, 239, 246]] },
+    tex: 1,
+    sky: true,
+    clouds: 6,
+    decor(D) {
+      D.mountains();
+    },
+  },
+  sand: {
+    ground: { dark: [[25, 21, 17], [21, 18, 15]], light: [[240, 231, 212], [232, 221, 199]] },
+    tex: 4,
+    particles: { grain: 5 },
+    decor(D) {
+      D.speckle(0.05);
+      D.pebbles(26, false);
+      D.shells(12);
+    },
+  },
+  dusk: {
+    ground: { dark: [[8, 10, 20], [10, 15, 13]], light: [[222, 224, 236], [212, 222, 210]] },
+    tex: 2,
+    sky: true,
+    decor(D) {
+      D.treeline();
+      D.grass(3, theme([6, 12, 10], [150, 170, 150]), [60, 90, 60], 0.6);
+    },
+  },
+  stream: {
+    ground: { dark: [[10, 22, 26], [9, 19, 22]], light: [[216, 232, 234], [206, 224, 226]] },
+    tex: 3,
+    water: true,
+    particles: { glint: 14 },
+    decor(D) {
+      D.pebbles(160, true);
+      D.caustics(0.1);
+    },
+  },
+  reef: {
+    ground: { dark: [[8, 28, 42], [6, 14, 24]], light: [[206, 230, 240], [186, 212, 228]] },
+    tex: 3,
+    water: true,
+    particles: { bubble: 8, plankton: 16 },
+    decor(D) {
+      D.rays(0.06);
+      D.corals(9);
+      D.seagrass(20);
+    },
+  },
+  garden: {
+    ground: { dark: [[12, 16, 22], [14, 20, 18]], light: [[238, 240, 246], [226, 236, 224]] },
+    tex: 3,
+    sky: true,
+    particles: { pollen: 10 },
+    decor(D) {
+      D.blossoms(12);
+      D.grass(3, theme([30, 70, 40], [116, 172, 110]), [110, 190, 100], 0.35);
+    },
+  },
+};
+
+const PLAIN = { ground: { dark: [BG_DARK, BG_DARK], light: [BG_LIGHT, BG_LIGHT] }, tex: 0 };
+
+function currentScene() {
+  return settings.scenery ? SCENES[ANIMAL_BY_ID[current].scene] || PLAIN : PLAIN;
+}
+
+/* ---------- time of day ---------- */
+
+// 0..1 weights from the local clock: dawn 5-8, dusk 17-20, night 20-5,
+// each blending into the next over half an hour
+function updateMood(date = new Date()) {
+  const h = date.getHours() + date.getMinutes() / 60;
+  const win = (a, b) => smoothstep(a - 0.25, a + 0.25, h) * (1 - smoothstep(b - 0.25, b + 0.25, h));
+  const on = settings.timeOfDay;
+  const night = h >= 12 ? smoothstep(19.75, 20.25, h) : 1 - smoothstep(4.75, 5.25, h);
+  const next = { night: on ? night : 0, dawn: on ? win(5, 8) : 0, dusk: on ? win(17, 20) : 0 };
+  const changed = Math.abs(next.night - mood.night) + Math.abs(next.dawn - mood.dawn) + Math.abs(next.dusk - mood.dusk) > 0.02;
+  Object.assign(mood, next);
+  return changed;
+}
+
+// mood colours: [top, bottom, strength] for each theme
+const TINTS = {
+  dawn: { dark: [[64, 38, 48], [40, 26, 30], 0.35], light: [[255, 206, 186], [255, 228, 208], 0.32] },
+  dusk: { dark: [[56, 30, 72], [72, 40, 22], 0.38], light: [[214, 188, 234], [255, 204, 166], 0.34] },
+};
+
+function tintScene(S) {
+  const buf = R.sceneBuf;
+  const k = S.water ? 0.5 : 1;
+  const night = mood.night * k;
+  const tints = [];
+  for (const name of ["dawn", "dusk"]) if (mood[name] > 0.01) tints.push([TINTS[name][light ? "light" : "dark"], mood[name] * k]);
+  if (night < 0.01 && !tints.length) return;
+  for (let j = 0; j < R.rows; j++) {
+    const y = j / R.rows;
+    for (let i = 0; i < R.cols; i++) {
+      const idx = j * R.cols + i;
+      const p = buf[idx];
+      let r = p & 255;
+      let g = (p >>> 8) & 255;
+      let b = (p >>> 16) & 255;
+      for (const [[top, bottom, s], w] of tints) {
+        const a = s * w * (S.sky ? 1 - y * 0.5 : 1);
+        r = lerp(r, lerp(top[0], bottom[0], y), a);
+        g = lerp(g, lerp(top[1], bottom[1], y), a);
+        b = lerp(b, lerp(top[2], bottom[2], y), a);
+      }
+      if (night > 0) {
+        // night: dimmer and bluer
+        if (light) {
+          r = lerp(r, 178, 0.3 * night);
+          g = lerp(g, 188, 0.3 * night);
+          b = lerp(b, 214, 0.3 * night);
+        } else {
+          r = lerp(r, r * 0.7, night);
+          g = lerp(g, g * 0.74 + 2, night);
+          b = lerp(b, b * 0.82 + 8, night);
+        }
+      }
+      buf[idx] = pack(r, g, b);
+    }
+  }
+}
+
+// rebuilds the backdrop; `fade` cross-fades from the previous one
+function buildScene(fade) {
+  if (!R.sceneBuf || !R.cols) return;
+  if (fade) {
+    R.scenePrev.set(R.sceneBuf);
+    R.sceneMix = 0;
+  }
+  const S = currentScene();
+  const [top, bottom] = S.ground[light ? "light" : "dark"];
+  const tex = S.tex || 0;
+  for (let j = 0; j < R.rows; j++) {
+    const y = j / Math.max(1, R.rows - 1);
+    const r0 = lerp(top[0], bottom[0], y);
+    const g0 = lerp(top[1], bottom[1], y);
+    const b0 = lerp(top[2], bottom[2], y);
+    for (let i = 0; i < R.cols; i++) {
+      const n = tex ? (vnoise(i * 0.08, j * 0.08, 31) - 0.5) * tex * 2 + (hash2(i, j, 5) - 0.5) * tex : 0;
+      R.sceneBuf[j * R.cols + i] = pack(r0 + n, g0 + n, b0 + n);
+    }
+  }
+  R.sceneGlyphs = [];
+  R.over = [];
+  sSeed = 1 + ANIMALS.findIndex((a) => a.id === current) * 7919;
+  if (S.decor) S.decor(DECOR);
+  if (S.sky && !light && mood.night > 0.2) DECOR.stars(Math.round(70 * mood.night));
+  tintScene(S);
+  R.clouds = [];
+  for (let q = 0; q < (S.clouds || 0); q++) R.clouds.push(makeCloud(true));
+  if (fade) R.particles = [];
+}
+
+/* ---------- drifting particles and clouds ---------- */
+
+const PARTICLES = {
+  pollen(p) {
+    const glow = mood.night > 0.5;
+    p.x = rand(0, R.cols);
+    p.y = rand(R.rows * 0.25, R.rows);
+    p.vx = rand(0.2, 0.7);
+    p.vy = rand(-0.35, 0.1);
+    p.life = rand(6, 12);
+    p.ch = pick(".·");
+    p.c = glow ? [196, 255, 150] : [236, 222, 150];
+    p.a = glow ? 0.75 : 0.4;
+  },
+  glint(p) {
+    p.x = rand(0, R.cols);
+    p.y = rand(0, R.rows);
+    p.vx = p.vy = 0;
+    p.life = rand(0.8, 2);
+    p.ch = pick("~-");
+    p.c = [210, 235, 255];
+    p.a = 0.42;
+  },
+  bubble(p) {
+    p.x = rand(0, R.cols);
+    p.y = R.rows + rand(0, 3);
+    p.vx = 0;
+    p.vy = -rand(1.2, 2.8);
+    p.life = (R.rows + 6) / -p.vy;
+    p.ch = pick("o°.");
+    p.c = [170, 212, 240];
+    p.a = 0.45;
+    p.wob = rand(0, TAU);
+  },
+  snow(p) {
+    p.x = rand(0, R.cols);
+    p.y = rand(-2, R.rows * 0.8);
+    p.vx = rand(-0.1, 0.1);
+    p.vy = rand(0.15, 0.4);
+    p.life = rand(10, 20);
+    p.ch = ".";
+    p.c = [196, 208, 232];
+    p.a = 0.32;
+  },
+  plankton(p) {
+    p.x = rand(0, R.cols);
+    p.y = rand(0, R.rows);
+    p.vx = rand(-0.25, 0.25);
+    p.vy = rand(-0.15, 0.15);
+    p.life = rand(8, 16);
+    p.ch = "·";
+    p.c = [200, 232, 214];
+    p.a = 0.35;
+  },
+  grain(p) {
+    p.x = -1;
+    p.y = rand(0, R.rows);
+    p.vx = rand(4, 8);
+    p.vy = rand(-0.2, 0.2);
+    p.life = (R.cols + 2) / p.vx;
+    p.ch = ".";
+    p.c = [226, 206, 164];
+    p.a = 0.35;
+  },
+};
+
+function makeCloud(anywhere) {
+  const s = decorScale();
+  const w = Math.round(rand(14, 30) * s);
+  const h = Math.round(rand(4, 8) * s);
+  const mask = new Float32Array(w * h);
+  const seed = (Math.random() * 1e6) | 0;
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const d = sq((i - w / 2) / (w / 2)) + sq((j - h * 0.6) / (h * 0.6));
+      const n = vnoise(i * 0.25, j * 0.35, seed);
+      mask[j * w + i] = clamp((1 - d) * 1.6 + (n - 0.5) * 1.2, 0, 1);
+    }
+  }
+  const dir = ((settings.tune.cranes.direction - 90) * Math.PI) / 180;
+  const speed = rand(0.25, 0.5);
+  return {
+    x: anywhere ? rand(-w, R.cols) : Math.cos(dir) > 0 ? R.cols : -w,
+    y: rand(-h * 0.5, R.rows * 0.7),
+    w,
+    h,
+    mask,
+    // drift against the flight direction, so the flock seems to fly past them
+    vx: -Math.cos(dir) * speed,
+    vy: -Math.sin(dir) * speed * 0.3,
+  };
+}
+
+function stepScene(dt) {
+  const S = currentScene();
+  const want = S.particles && !savingPower() ? S.particles : null;
+  // top up each kind of particle; new ones start part-way through their life
+  if (want) {
+    for (const kind in want) {
+      let have = 0;
+      for (const p of R.particles) if (p.kind === kind) have++;
+      for (; have < want[kind]; have++) {
+        const p = { kind, age: 0 };
+        PARTICLES[kind](p);
+        if (R.particles.length < 120) R.particles.push(p);
+        if (Math.random() < 0.5) {
+          p.age = rand(0, p.life * 0.7);
+          p.x += p.vx * p.age;
+          p.y += p.vy * p.age;
+        }
+      }
+    }
+  }
+  for (const p of R.particles) {
+    p.age += dt;
+    p.x += p.vx * dt + (p.wob !== undefined ? Math.sin(p.age * 2.5 + p.wob) * 0.4 * dt : 0);
+    p.y += p.vy * dt;
+  }
+  R.particles = R.particles.filter((p) => p.age < p.life && want && want[p.kind]);
+  for (const c of R.clouds) {
+    c.x += c.vx * dt;
+    c.y += c.vy * dt;
+  }
+  if (S.clouds) R.clouds = R.clouds.map((c) => (c.x < -c.w - 2 || c.x > R.cols + 2 || c.y < -c.h - 2 || c.y > R.rows ? makeCloud(false) : c));
+}
+
+function drawClouds(buf) {
+  if (!R.clouds.length) return;
+  const c = theme([150, 166, 198], [255, 255, 255]);
+  const strength = theme(0.09, 0.55) * (1 - mood.night * 0.5) * R.sceneMix;
+  for (const cl of R.clouds) {
+    const x0 = Math.round(cl.x);
+    const y0 = Math.round(cl.y);
+    for (let j = 0; j < cl.h; j++) {
+      const y = y0 + j;
+      if (y < 0 || y >= R.rows) continue;
+      for (let i = 0; i < cl.w; i++) {
+        const x = x0 + i;
+        if (x < 0 || x >= R.cols) continue;
+        const a = cl.mask[j * cl.w + i] * strength;
+        if (a <= 0.004) continue;
+        const idx = y * R.cols + x;
+        const p = buf[idx];
+        buf[idx] = pack(lerp(p & 255, c[0], a), lerp((p >>> 8) & 255, c[1], a), lerp((p >>> 16) & 255, c[2], a));
+      }
+    }
+  }
+}
+
+let lastStyle = "";
+function setStyle(s) {
+  if (s !== lastStyle) {
+    ctx.fillStyle = s;
+    lastStyle = s;
+  }
+}
+
+function drawSceneGlyphs(half, t) {
+  const occ = R.occ;
+  const cols = R.cols;
+  const mixA = R.sceneMix;
+  const still = savingPower() || reducedMotion.matches;
+  for (const g of R.sceneGlyphs) {
+    if (occ[g.j * cols + g.i] >= 0) continue;
+    let ch = g.ch;
+    let a = g.a * mixA;
+    if (g.move === "sway") ch = still ? "|" : slash(-Math.PI / 2 + Math.sin(t * 0.9 + g.i * 0.35) * 0.55);
+    else if (g.move === "wave") ch = Math.sin(t * 1.3 - g.j * 0.6 + g.i) > 0 ? ")" : "(";
+    else if (g.move === "twinkle" && !still) a *= 0.55 + 0.45 * Math.sin(t * 1.7 + g.ph);
+    setStyle(ink(g.c[0], g.c[1], g.c[2], a));
+    ctx.fillText(ch, g.i * R.cell + half, g.j * R.cell + half);
+  }
+  for (const p of R.particles) {
+    const i = Math.floor(p.x);
+    const j = Math.floor(p.y);
+    if (i < 0 || j < 0 || i >= cols || j >= R.rows || occ[j * cols + i] >= 0) continue;
+    const u = p.age / p.life;
+    const a = p.a * Math.min(1, u * 6, (1 - u) * 6) * mixA;
+    if (a <= 0.02) continue;
+    setStyle(ink(p.c[0], p.c[1], p.c[2], a));
+    ctx.fillText(p.ch, i * R.cell + half, j * R.cell + half);
+  }
 }
 
 /* ---------- entities ---------- */
@@ -777,7 +1877,7 @@ let simTime = 0;
 let current = DEFAULTS.animal; // the animal shown in this tab (can differ from the saved pick in random mode)
 const pointer = { x: -1e9, y: -1e9, active: false };
 const foods = []; // koi pellets: { x, y, vx, vy, age, life, tint }
-const ripples = []; // tap feedback: { x, y, age, dur, maxR, chars, color }
+const ripples = []; // tap feedback: { x, y, age, dur, maxR, chars, color, alpha }
 
 function scaleFor(e) {
   const far = 1 - settings.depth * 0.62;
@@ -787,46 +1887,58 @@ function scaleFor(e) {
 function makeEntity(A, opts = {}) {
   const tune = settings.tune[A.id];
   const dirRad = ((tune.direction - 90) * Math.PI) / 180;
+  const zr = A.zRange || [0, 1];
   const e = {
     A,
     x: opts.x ?? rand(0, R.W),
     y: opts.y ?? rand(0, R.H),
-    z: opts.z ?? Math.pow(Math.random(), 0.85),
+    z: opts.z ?? lerp(zr[0], zr[1], Math.pow(Math.random(), 0.85)),
     seed: (seedCounter++ * 2654435761) >>> 16,
     pal: pick(A.variants),
     phase: rand(0, TAU),
     rateMul: rand(0.85, 1.15),
-    speedMul: rand(0.75, 1.25),
+    speedMul: A.mode === "school" ? rand(0.92, 1.08) : rand(0.75, 1.25),
     baseOff: rand(-1, 1),
     heading: 0,
     target: 0,
+    angVel: 0,
     retargetAt: 0,
     fade: opts.fade ?? 0,
     leaving: false,
     bokeh: !!opts.bokeh,
     speedMod: 1,
     phaseMod: 1,
+    turnMod: 1,
+    boost: 1,
+    hop: 0,
     lastTrail: -1,
     trailFlip: 0,
     scared: 0,
     scareX: 0,
     scareY: 0,
+    k: 1,
+    ang: 0,
   };
   e.heading = e.target = dirRad + (A.mode === "flow" ? e.baseOff * Math.PI * tune.spread * 0.35 : rand(-1, 1) * Math.PI * tune.spread);
+  if (A.sideways) e.body = e.heading + Math.PI / 2;
   return e;
 }
 
 function desiredCount(A) {
   const area = (window.innerWidth * window.innerHeight) / (1440 * 900);
-  return Math.max(1, Math.round(A.count * settings.density * clamp(area, 0.35, 2.2)));
+  // bigger cells or a bigger size make every animal larger on screen: show fewer
+  const room = clamp(sq(9 / settings.cell) / settings.size, 0.45, 1.6);
+  return Math.max(1, Math.round(A.count * settings.density * clamp(area, 0.35, 2.2) * room));
 }
 
 function syncPopulation(initial = false) {
   const A = ANIMAL_BY_ID[current];
   const live = entities.filter((e) => !e.leaving && e.A === A);
   const want = desiredCount(A);
+  // newcomers fade in at slightly different moments rather than all at once
+  const arrive = () => (initial ? 1 : -rand(0, 0.8));
   if (live.length < want) {
-    for (let i = live.length; i < want; i++) entities.push(makeEntity(A, { fade: initial ? 1 : 0 }));
+    for (let i = live.length; i < want; i++) entities.push(makeEntity(A, { fade: arrive() }));
   } else if (live.length > want) {
     live.slice(want).forEach((e) => (e.leaving = true));
   }
@@ -836,8 +1948,14 @@ function syncPopulation(initial = false) {
     if (b.A !== A) b.leaving = true;
   });
   const liveB = bokehs.filter((b) => !b.leaving);
-  for (let i = liveB.length; i < bWant; i++) bokehs.push(makeEntity(A, { bokeh: true, z: 1, fade: initial ? 1 : 0 }));
+  for (let i = liveB.length; i < bWant; i++) bokehs.push(makeEntity(A, { bokeh: true, z: 1, fade: arrive() }));
   liveB.slice(bWant).forEach((b) => (b.leaving = true));
+  setBokehBlur();
+}
+
+// the foreground blur scales with the cell size, so blurred animals look soft, not blocky
+function setBokehBlur() {
+  bokehCanvas.style.filter = `blur(${Math.round(settings.cell * 1.6)}px)`;
 }
 
 function showAnimal(id) {
@@ -846,8 +1964,10 @@ function showAnimal(id) {
   entities.forEach((e) => (e.leaving = true));
   bokehs.forEach((b) => (b.leaving = true));
   foods.length = 0;
+  flock.turn = 0;
   syncPopulation();
-  showHint();
+  buildScene(true);
+  redraw();
   return true;
 }
 
@@ -856,6 +1976,8 @@ function switchAnimal(id) {
   settings.animal = id;
   rememberShown(id);
   saveSettings();
+  announce(`${ANIMAL_BY_ID[id].label} selected`);
+  showHint(); // a new animal: say what a click does
 }
 
 /* ---------- taps: feeding and startling ---------- */
@@ -865,13 +1987,23 @@ function tapReach() {
 }
 
 function addRipple(x, y, opts = {}) {
-  ripples.push({ x, y, age: 0, dur: opts.dur ?? 0.9, maxR: opts.maxR ?? 6, chars: opts.chars ?? "·", color: opts.color ?? [200, 210, 230] });
+  ripples.push({
+    x,
+    y,
+    age: 0,
+    dur: opts.dur ?? 0.9,
+    maxR: opts.maxR ?? 6,
+    chars: opts.chars ?? "·",
+    color: opts.color ?? [200, 210, 230],
+    alpha: opts.alpha ?? 1,
+  });
   if (ripples.length > 24) ripples.shift();
 }
 
 function tap(x, y) {
+  if (settings.still) return;
   const A = ANIMAL_BY_ID[current];
-  const pale = mix(A.swatch, WHITE, 0.55);
+  const pale = mix(A.swatch, WHITE, 0.45);
   hideHint();
 
   if (A.feeds) {
@@ -883,28 +2015,89 @@ function tap(x, y) {
       foods.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, vx: Math.cos(a) * s, vy: Math.sin(a) * s, age: 0, life: rand(14, 18), tint: rand(0.85, 1.12) });
     }
     while (foods.length > 80) foods.shift();
-    addRipple(x, y, { dur: 1.3, maxR: 7, chars: "~", color: [150, 185, 220] });
+    addRipple(x, y, { dur: 1.4, maxR: 8, chars: "~", color: [170, 205, 235] });
+    addRipple(x, y, { dur: 0.5, maxR: 2.5, chars: "°", color: [220, 235, 250] }); // the splash
     return;
   }
 
-  const reach = tapReach();
-  for (const e of entities) {
-    if (e.leaving) continue;
-    const dx = e.x - x;
-    const dy = e.y - y;
-    const d = Math.hypot(dx, dy) || 1;
-    const lim = reach + A.radius * scaleFor(e) * R.cell;
-    if (d > lim) continue;
-    const s = 0.45 + 0.55 * (1 - d / lim);
-    e.scared = Math.max(e.scared, s);
-    e.scareX = dx / d;
-    e.scareY = dy / d;
-    if (A.onScare) A.onScare(e);
+  if (A.sync) {
+    // every firefly flashes now; their own rhythms pull them apart again
+    // (they start just short of the brightest point, so the answer to a click is instant)
+    for (const e of entities) if (!e.leaving) e.phase = Math.ceil(e.phase / TAU) * TAU + rand(0.3, 0.45);
+    addRipple(x, y, { dur: 1, maxR: 6, chars: "·", color: FF_HALO });
+    return;
   }
-  addRipple(x, y, { dur: 0.75, maxR: Math.max(4, (reach / R.cell) * 0.45), chars: A.rippleChars || "·", color: pale });
+
+  if (A.flock) {
+    // turn the whole flock away from the side that was clicked
+    let mx = 0;
+    let my = 0;
+    let n = 0;
+    for (const e of entities) {
+      if (e.leaving) continue;
+      mx += e.x;
+      my += e.y;
+      n++;
+    }
+    if (n) {
+      const dir = ((settings.tune[A.id].direction - 90) * Math.PI) / 180 + flock.turn;
+      const side = Math.cos(dir) * (y - my / n) - Math.sin(dir) * (x - mx / n);
+      flock.turn = clamp(flock.turn + (side > 0 ? -0.9 : 0.9), -1.6, 1.6);
+    }
+  }
+
+  const reach = tapReach();
+  if (settings.scare > 0) {
+    for (const e of entities) {
+      if (e.leaving) continue;
+      const dx = e.x - x;
+      const dy = e.y - y;
+      const d = Math.hypot(dx, dy) || 1;
+      const lim = reach + A.radius * scaleFor(e) * R.cell;
+      if (d > lim) continue;
+      const s = 0.45 + 0.55 * (1 - d / lim);
+      e.scared = Math.max(e.scared, s);
+      e.scareX = dx / d;
+      e.scareY = dy / d;
+      if (A.onScare) A.onScare(e);
+    }
+  }
+  addRipple(x, y, { dur: 0.9, maxR: Math.max(5, (reach / R.cell) * 0.6), chars: A.rippleChars || "·", color: pale });
 }
 
 /* ---------- simulation ---------- */
+
+// boids: swim with the neighbours (alignment), towards them (cohesion) and
+// along a slowly meandering shared course; the crowding pass keeps them apart
+function schoolHeading(e, A, dirRad, tune, t, k, scare) {
+  const course = dirRad + (vnoise(t * 0.07, 0.5, 11) - 0.5) * TAU * tune.spread;
+  let ax = Math.cos(course) * 0.8;
+  let ay = Math.sin(course) * 0.8;
+  if (e.bokeh) return Math.atan2(ay, ax);
+  const lim = 14 * k * R.cell;
+  let n = 0;
+  let cx = 0;
+  let cy = 0;
+  let hx = 0;
+  let hy = 0;
+  for (const o of entities) {
+    if (o === e || o.A !== A || o.leaving) continue;
+    const ox = o.x - e.x;
+    const oy = o.y - e.y;
+    if (ox * ox + oy * oy > lim * lim) continue;
+    n++;
+    cx += ox;
+    cy += oy;
+    hx += Math.cos(o.heading);
+    hy += Math.sin(o.heading);
+  }
+  if (n) {
+    const calm = 1 - Math.min(1, scare * 1.5); // a startled school scatters first, regroups later
+    ax += (hx / n) * 1.1 * calm + (cx / n / lim) * 1.6 * calm;
+    ay += (hy / n) * 1.1 * calm + (cy / n / lim) * 1.6 * calm;
+  }
+  return Math.atan2(ay, ax);
+}
 
 function step(dt) {
   const motion = reducedMotion.matches ? 0.3 : 1;
@@ -913,6 +2106,10 @@ function step(dt) {
   const t = simTime;
   const all = entities.concat(bokehs);
   const reachPx = tapReach();
+
+  flock.turn *= Math.exp(-dt / 12);
+  R.sceneMix = Math.min(1, R.sceneMix + dt / 0.9);
+  stepScene(dt * motion);
 
   // pellets drift apart a little, then sit and slowly dissolve
   for (const f of foods) {
@@ -925,12 +2122,12 @@ function step(dt) {
   for (let i = foods.length - 1; i >= 0; i--) if (foods[i].age > foods[i].life || foods[i].eaten) foods.splice(i, 1);
 
   for (const r of ripples) r.age += dt;
-  while (ripples.length && ripples[0].age > ripples[0].dur) ripples.shift();
+  for (let i = ripples.length - 1; i >= 0; i--) if (ripples[i].age > ripples[i].dur) ripples.splice(i, 1);
 
   for (const e of all) {
     const A = e.A;
     const tune = settings.tune[A.id];
-    const dirRad = ((tune.direction - 90) * Math.PI) / 180;
+    const dirRad = ((tune.direction - 90) * Math.PI) / 180 + (A.flock ? flock.turn : 0);
 
     e.fade = e.leaving ? Math.max(0, e.fade - dt / 0.6) : Math.min(1, e.fade + dt / 0.9);
     if (e.scared > 0) e.scared = Math.max(0, e.scared - dt / 1.4);
@@ -938,16 +2135,27 @@ function step(dt) {
 
     e.speedMod = 1;
     e.phaseMod = 1;
-    A.prep(e, settings.sway, t);
+    e.turnMod = 1;
+    A.prep(e, settings.sway, t, dt);
     if (scare > 0) {
-      e.speedMod = Math.max(e.speedMod, 0.9);
-      e.phaseMod = Math.max(e.phaseMod, 1) * (1 + scare * 1.6);
+      const floor = A.scareFloor ?? 0.9;
+      if (floor > 0) e.speedMod = Math.max(e.speedMod, floor);
+      if (e.phaseMod > 0) e.phaseMod = Math.max(e.phaseMod, 1) * (1 + scare * 1.6);
     }
-    e.phase += dt * A.phaseRate * e.rateMul * e.phaseMod * (0.55 + 0.45 * sp);
+    // walkers and swimmers move their legs and tails exactly in step with
+    // their speed, so they never slide or tread on the spot
+    const gait = A.gaitLock ? sp : 0.55 + 0.45 * sp;
+    // at most a radian a frame, so fast motion never strobes
+    e.phase += Math.min(1, dt * A.phaseRate * e.rateMul * e.phaseMod * gait);
+
+    const k = scaleFor(e);
+    const reach = A.radius * k * R.cell;
 
     // where does it want to go?
     if (A.mode === "flow") {
       e.target = dirRad + e.baseOff * Math.PI * tune.spread * 0.35 + (A.wobble ? A.wobble(e, t) * (0.4 + settings.sway * 1.2) : 0);
+    } else if (A.mode === "school") {
+      e.target = schoolHeading(e, A, dirRad, tune, t, k, scare);
     } else if (t >= e.retargetAt) {
       e.target = dirRad + rand(-1, 1) * Math.PI * tune.spread;
       e.retargetAt = t + rand(A.retarget[0], A.retarget[1]);
@@ -955,8 +2163,6 @@ function step(dt) {
 
     let dx = Math.cos(e.target);
     let dy = Math.sin(e.target);
-    const k = scaleFor(e);
-    const reach = A.radius * k * R.cell;
     let boost = 1;
     let turnMul = 1;
     let crowd = 1.6;
@@ -1013,7 +2219,7 @@ function step(dt) {
       }
     }
 
-    if (scare > 0 && !e.bokeh) {
+    if (scare > 0 && !e.bokeh && !A.scarePush) {
       dx += e.scareX * 7 * scare;
       dy += e.scareY * 7 * scare;
       boost *= 1 + 2.2 * scare;
@@ -1033,15 +2239,34 @@ function step(dt) {
         turnMul *= 1.8;
       }
     }
+    e.boost = boost;
 
+    // steer with a smoothed turn rate rather than snapping at a fixed one
     const desired = Math.atan2(dy, dx);
-    const turn = A.turn * turnMul * dt;
-    e.heading += clamp(angleDiff(desired, e.heading), -turn, turn);
+    const maxW = A.turn * turnMul * e.turnMod;
+    const wantW = clamp(angleDiff(desired, e.heading) * 3, -maxW, maxW);
+    e.angVel += (wantW - e.angVel) * (1 - Math.exp(-(A.turnResp || 6) * dt));
+    e.heading += e.angVel * dt;
 
-    const parallax = e.bokeh ? 0.55 : 0.55 + 0.45 * e.z;
+    const parallax = e.bokeh ? 1 : 0.55 + 0.45 * e.z;
     const v = A.speed * e.speedMul * e.speedMod * sp * parallax * boost * R.cell * k * 0.6;
     e.x += Math.cos(e.heading) * v * dt;
     e.y += Math.sin(e.heading) * v * dt;
+
+    // jellyfish: a startle pushes them aside instead of turning them over
+    if (A.scarePush && scare > 0 && !e.bokeh) {
+      const push = 10 * scare * R.cell * k * Math.max(0.3, sp);
+      e.x += e.scareX * push * dt;
+      e.y += e.scareY * push * dt;
+    }
+
+    // crabs walk either way without turning round: face whichever side is closer
+    if (A.sideways) {
+      const a1 = e.heading + Math.PI / 2;
+      const a2 = e.heading - Math.PI / 2;
+      const want = Math.abs(angleDiff(a1, e.body)) <= Math.abs(angleDiff(a2, e.body)) ? a1 : a2;
+      e.body += angleDiff(want, e.body) * Math.min(1, dt * 5);
+    }
 
     // wrap around, re-entering at a fresh spot along the far edge
     const m = reach + 4 * R.cell;
@@ -1069,9 +2294,13 @@ function step(dt) {
 
 const glyphs = [];
 
+function bodyAngle(e) {
+  return e.A.sideways ? e.body : e.heading + (e.A.facing || 0);
+}
+
 function rasterize(e, order, buf, transparentBg) {
   const A = e.A;
-  const k = scaleFor(e);
+  const k = scaleFor(e) * (1 + (e.hop || 0));
   const cx = e.x / R.cell;
   const cy = e.y / R.cell;
   const rad = A.radius * k;
@@ -1079,18 +2308,24 @@ function rasterize(e, order, buf, transparentBg) {
   const i1 = Math.min(R.cols - 1, Math.ceil(cx + rad));
   const j0 = Math.max(0, Math.floor(cy - rad));
   const j1 = Math.min(R.rows - 1, Math.ceil(cy + rad));
-  if (i0 > i1 || j0 > j1) return;
+  if (i0 > i1 || j0 > j1 || e.fade <= 0) return;
 
-  const ang = e.heading + (A.facing || 0);
+  const ang = bodyAngle(e);
+  e.ang = ang;
+  e.k = k;
+  if (A.frame) A.frame(e);
   const cs = Math.cos(ang) / k;
   const sn = Math.sin(ang) / k;
-  // far animals sink into the background; on a light page that reads as
-  // washed out much sooner than on a dark one, so they sink less there
+  // far animals sink into the background; on paper that reads as washed out
+  // much sooner than on a dark ground, so they sink less there
   const bright = e.bokeh ? 1 : lerp(light ? 0.62 : 0.38, 1, e.z);
+  const gk = light ? 1 : bright; // glyph colours darken with depth only on a dark ground
   const fade = e.fade;
   const tick = (simTime * 5) | 0;
   const cols = R.cols;
   const occ = R.occ;
+  const zone = R.zone;
+  const shadow = R.shadow;
 
   for (let j = j0; j <= j1; j++) {
     const dy = j + 0.5 - cy;
@@ -1100,14 +2335,14 @@ function rasterize(e, order, buf, transparentBg) {
       const v = -dx * sn + dy * cs;
       if (!A.sample(u, v, e)) continue;
       const idx = j * cols + i;
-      const a = out.a * fade;
+      const a = out.a * fade * (transparentBg ? 1 : zone[idx]);
       if (a <= 0.01) continue;
 
       if (out.ch) {
         if (transparentBg) continue;
         const set = out.ch;
         const ch = set.length > 1 ? set[(hash2(i, j, e.seed + tick) * set.length) | 0] : set;
-        glyphs.push(i, j, order, out.r * bright, out.g * bright, out.b * bright, a * (0.45 + 0.55 * bright), ch);
+        glyphs.push(i, j, order, out.r * gk, out.g * gk, out.b * gk, a * (0.45 + 0.55 * bright), ch);
         continue;
       }
 
@@ -1115,6 +2350,12 @@ function rasterize(e, order, buf, transparentBg) {
       let r = out.r * jit;
       let g = out.g * jit;
       let b = out.b * jit;
+      if (light) {
+        natural(r, g, b, 0.92);
+        r = lit[0];
+        g = lit[1];
+        b = lit[2];
+      }
       if (out.shine && hash2(i, j, e.seed ^ 77) < out.shine * 0.18) {
         r = lerp(r, 245, 0.65);
         g = lerp(g, 248, 0.65);
@@ -1129,24 +2370,38 @@ function rasterize(e, order, buf, transparentBg) {
 
       const p = buf[idx];
       const t = a * bright;
-      const pr = p & 255;
-      const pg = (p >>> 8) & 255;
-      const pb = (p >>> 16) & 255;
-      r = clamp(lerp(pr, r, t), 0, 255) | 0;
-      g = clamp(lerp(pg, g, t), 0, 255) | 0;
-      b = clamp(lerp(pb, b, t), 0, 255) | 0;
-      buf[idx] = (255 << 24) | (b << 16) | (g << 8) | r;
+      buf[idx] = pack(lerp(p & 255, r, t), lerp((p >>> 8) & 255, g, t), lerp((p >>> 16) & 255, b, t));
       if (a > 0.5) occ[idx] = order;
+      if (light && t > shadow[idx]) shadow[idx] = t;
+    }
+  }
+}
+
+// light theme: every animal casts a soft shadow one cell down and to the right
+function castShadows(buf) {
+  const occ = R.occ;
+  const shadow = R.shadow;
+  const cols = R.cols;
+  for (let j = 0; j < R.rows - 1; j++) {
+    for (let i = 0; i < cols - 1; i++) {
+      const s = shadow[j * cols + i];
+      if (s <= 0) continue;
+      const t = (j + 1) * cols + i + 1;
+      if (occ[t] >= 0 || shadow[t] > 0.3) continue;
+      const k = 1 - 0.16 * s;
+      const p = buf[t];
+      buf[t] = (255 << 24) | ((((p >>> 16) & 255) * k) << 16) | ((((p >>> 8) & 255) * k) << 8) | ((p & 255) * k);
     }
   }
 }
 
 function emitTrails(e, dt) {
-  if (!settings.trails || e.bokeh || e.fade < 0.5) return;
   const A = e.A;
   const tr = A.trail;
+  if (!settings.trails || !tr || e.bokeh || e.fade < 0.5) return;
+  if (tr.when && !tr.when(e)) return;
   const k = scaleFor(e);
-  const ang = e.heading + (A.facing || 0);
+  const ang = bodyAngle(e);
   const c = Math.cos(ang);
   const s = Math.sin(ang);
   e.trailFlip = (e.trailFlip + 1) % tr.at.length;
@@ -1160,21 +2415,35 @@ function emitTrails(e, dt) {
   if (idx === e.lastTrail) return;
   e.lastTrail = idx;
   if (Math.random() > 0.75) return;
-  const bright = lerp(0.35, 0.9, e.z);
-  R.tLife[idx] = bright;
-  R.tChar[idx] = (Math.random() * tr.chars.length) | 0;
+  // each trail cell keeps its own character and fade, so switching animals
+  // doesn't re-skin trails that are still fading out
+  R.tLife[idx] = lerp(0.35, 0.9, e.z);
+  R.tChar[idx] = tr.chars.charCodeAt((Math.random() * tr.chars.length) | 0) & 255;
   R.tCol[idx * 3] = tr.color[0];
   R.tCol[idx * 3 + 1] = tr.color[1];
   R.tCol[idx * 3 + 2] = tr.color[2];
 }
 
-let trailChars = ".";
-
 function render(dt) {
   const buf = R.buf;
-  buf.fill(BG_PACKED);
+  // the scene, cross-fading from the previous one after a switch
+  if (R.sceneMix < 1) {
+    const a = R.sceneMix;
+    const from = R.scenePrev;
+    const to = R.sceneBuf;
+    for (let i = 0; i < buf.length; i++) {
+      const p = from[i];
+      const q = to[i];
+      buf[i] = pack(lerp(p & 255, q & 255, a), lerp((p >>> 8) & 255, (q >>> 8) & 255, a), lerp((p >>> 16) & 255, (q >>> 16) & 255, a));
+    }
+  } else {
+    buf.set(R.sceneBuf);
+  }
+  drawClouds(buf);
   R.occ.fill(-1);
+  if (light) R.shadow.fill(0);
   glyphs.length = 0;
+  lastStyle = "";
 
   const sorted = entities.slice().sort((a, b) => a.z - b.z);
   for (let n = 0; n < sorted.length; n++) {
@@ -1182,7 +2451,8 @@ function render(dt) {
     emitTrails(sorted[n], dt);
   }
   drawFood(buf);
-  if (light) lightenBuffer(buf, false);
+  drawOver(buf);
+  if (light) castShadows(buf);
 
   R.loCtx.putImageData(R.img, 0, 0);
   ctx.imageSmoothingEnabled = false;
@@ -1194,11 +2464,11 @@ function render(dt) {
   ctx.textBaseline = "middle";
   const half = R.cell / 2 + R.line / 2;
 
+  drawSceneGlyphs(half, simTime);
+
   // trails fade out underneath the animals
-  const A = ANIMAL_BY_ID[current];
-  trailChars = A.trail.chars;
   const life = R.tLife;
-  const decay = dt / A.trail.life;
+  const decay = dt / ANIMAL_BY_ID[current].trail.life;
   const occ = R.occ;
   for (let idx = 0; idx < life.length; idx++) {
     const l = life[idx];
@@ -1208,8 +2478,8 @@ function render(dt) {
     if (nl <= 0.02 || occ[idx] >= 0) continue;
     const i = idx % R.cols;
     const j = (idx / R.cols) | 0;
-    ctx.fillStyle = rgba(R.tCol[idx * 3], R.tCol[idx * 3 + 1], R.tCol[idx * 3 + 2], nl * 0.55);
-    ctx.fillText(trailChars[R.tChar[idx] % trailChars.length], i * R.cell + half, j * R.cell + half);
+    setStyle(ink(R.tCol[idx * 3], R.tCol[idx * 3 + 1], R.tCol[idx * 3 + 2], nl * 0.55));
+    ctx.fillText(String.fromCharCode(R.tChar[idx]), i * R.cell + half, j * R.cell + half);
   }
 
   for (let g = 0; g < glyphs.length; g += 8) {
@@ -1217,7 +2487,7 @@ function render(dt) {
     const j = glyphs[g + 1];
     const order = glyphs[g + 2];
     if (occ[j * R.cols + i] > order) continue;
-    ctx.fillStyle = rgba(glyphs[g + 3], glyphs[g + 4], glyphs[g + 5], glyphs[g + 6]);
+    setStyle(ink(glyphs[g + 3], glyphs[g + 4], glyphs[g + 5], glyphs[g + 6]));
     ctx.fillText(glyphs[g + 7], i * R.cell + half, j * R.cell + half);
   }
 
@@ -1228,7 +2498,6 @@ function render(dt) {
   if (bokehs.length) {
     R.bbuf.fill(0);
     for (const b of bokehs) rasterize(b, 0, R.bbuf, true);
-    if (light) lightenBuffer(R.bbuf, true);
     R.bloCtx.putImageData(R.bimg, 0, 0);
     bctx.imageSmoothingEnabled = false;
     bctx.drawImage(R.blo, 0, 0, R.cols * R.cell, R.rows * R.cell);
@@ -1248,11 +2517,25 @@ function drawFood(buf) {
     if (a <= 0.02) continue;
     const idx = j * R.cols + i;
     const p = buf[idx];
-    const r = clamp(lerp(p & 255, FOOD[0] * f.tint, a), 0, 255) | 0;
-    const g = clamp(lerp((p >>> 8) & 255, FOOD[1] * f.tint, a), 0, 255) | 0;
-    const b = clamp(lerp((p >>> 16) & 255, FOOD[2] * f.tint, a), 0, 255) | 0;
-    buf[idx] = (255 << 24) | (b << 16) | (g << 8) | r;
+    buf[idx] = pack(lerp(p & 255, FOOD[0] * f.tint, a), lerp((p >>> 8) & 255, FOOD[1] * f.tint, a), lerp((p >>> 16) & 255, FOOD[2] * f.tint, a));
     occ[idx] = 32000;
+    if (light) R.shadow[idx] = a;
+  }
+}
+
+// scene cells that sit above the animals (lily pads over the koi)
+function drawOver(buf) {
+  const over = R.over;
+  if (!over.length) return;
+  const a = 0.94 * R.sceneMix;
+  const occ = R.occ;
+  for (let n = 0; n < over.length; n += 2) {
+    const idx = over[n];
+    const q = over[n + 1];
+    const p = buf[idx];
+    buf[idx] = pack(lerp(p & 255, q & 255, a), lerp((p >>> 8) & 255, (q >>> 8) & 255, a), lerp((p >>> 16) & 255, (q >>> 16) & 255, a));
+    occ[idx] = 32001;
+    if (light) R.shadow[idx] = 0.7;
   }
 }
 
@@ -1260,20 +2543,21 @@ function drawRipples(half) {
   for (const rp of ripples) {
     const p = clamp(rp.age / rp.dur, 0, 1);
     const radius = 0.6 + rp.maxR * (1 - Math.pow(1 - p, 2.2));
-    const alpha = Math.pow(1 - p, 1.3) * 0.8;
+    const alpha = Math.pow(1 - p, 1.2) * rp.alpha;
     if (alpha <= 0.02) continue;
     const ci = rp.x / R.cell;
     const cj = rp.y / R.cell;
     const n = Math.max(8, Math.ceil(TAU * radius * 1.15));
-    const seen = new Set();
-    ctx.fillStyle = rgba(rp.color[0], rp.color[1], rp.color[2], alpha);
+    setStyle(ink(rp.color[0], rp.color[1], rp.color[2], alpha));
+    let lastKey = -1;
     for (let q = 0; q < n; q++) {
       const a = (q / n) * TAU;
       const i = Math.floor(ci + Math.cos(a) * radius);
       const j = Math.floor(cj + Math.sin(a) * radius);
       const key = i * 65536 + j;
-      if (seen.has(key) || i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
-      seen.add(key);
+      // neighbouring samples often land in the same cell
+      if (key === lastKey || i < 0 || j < 0 || i >= R.cols || j >= R.rows) continue;
+      lastKey = key;
       ctx.fillText(rp.chars[q % rp.chars.length], i * R.cell + half, j * R.cell + half);
     }
   }
@@ -1292,7 +2576,7 @@ let throttled = false;
 // twice as often as needed. The frame rate is capped (60 fps by default), drops
 // to 30 fps on battery, and the loop stops entirely after a few idle minutes.
 let onBattery = false;
-let paused = false;
+let paused = false; // stopped after a stretch without input
 let rafId = 0;
 let lastActivity = performance.now();
 
@@ -1324,20 +2608,30 @@ function watchBattery() {
     });
 }
 
+function startLoop() {
+  if (rafId || settings.still || paused) return;
+  last = 0;
+  rafId = requestAnimationFrame(frame);
+}
+
+function stopLoop() {
+  cancelAnimationFrame(rafId);
+  rafId = 0;
+}
+
 function pause() {
   if (paused) return;
   paused = true;
-  cancelAnimationFrame(rafId);
-  showHint("Paused to save power · move to wake", 0);
+  stopLoop();
+  showHint("Paused to save power · move or press any key", 0);
 }
 
 function wake() {
   lastActivity = performance.now();
   if (!paused) return;
   paused = false;
-  last = 0;
   hideHint();
-  rafId = requestAnimationFrame(frame);
+  startLoop();
 }
 
 function frame(now) {
@@ -1364,7 +2658,8 @@ function frame(now) {
    UI: greeting, clock, search, shortcuts
    ========================================================================= */
 
-const $ = (id) => document.getElementById(id);
+let shownGreeting = "";
+let shownClock = "";
 
 function updateClock() {
   const now = new Date();
@@ -1376,15 +2671,28 @@ function updateClock() {
     const part = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
     greet = name ? `${part}, ${name}` : part;
   }
-  $("greeting").textContent = greet;
-
+  // only touch the page when the text changes, so screen readers aren't
+  // told about a "new" clock every second
+  if (greet !== shownGreeting) {
+    $("greeting").textContent = shownGreeting = greet;
+  }
   const date = now.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
   const time = now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", hour12: !settings.clock24 });
-  $("clock").textContent = `${date} · ${time}`.toUpperCase();
+  const text = `${date} · ${time}`;
+  if (text !== shownClock) {
+    $("clock").textContent = shownClock = text;
+    // once a minute: has the time of day moved on enough to retint the scene?
+    if (updateMood(now) && R.W) {
+      buildScene(false);
+      redraw();
+    }
+  }
 }
 
 function looksLikeUrl(text) {
   if (/\s/.test(text)) return false;
+  // "me@example.com" is someone's email, more likely a search than a site
+  if (text.includes("@") && !text.includes("/")) return false;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return true;
   if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/.*)?$/i.test(text)) return true;
   const m = /^[^\s/:]+\.([a-z]{2,})(:\d+)?(\/.*)?$/i.exec(text);
@@ -1422,29 +2730,65 @@ function siteUrl(text) {
     return null;
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  // "me@example.com" parses as a login for example.com: almost always an email typed by mistake
+  if (u.username || u.password) return null;
   // "github" alone is a typo, not a site; "localhost" and IPv6 hosts are fine
   if (!/[.:]/.test(u.hostname) && u.hostname !== "localhost") return null;
   return u.href;
+}
+
+
+// opens an address or runs a search, in this tab or a new one
+function go(text, newTab) {
+  const hasChrome = typeof chrome !== "undefined";
+  if (looksLikeUrl(text)) {
+    const url = withScheme(text);
+    // browser pages (chrome://settings) can't be opened by a plain link from here
+    if (/^(chrome|edge|brave|file):/i.test(url) && hasChrome && chrome.tabs) {
+      if (newTab) chrome.tabs.create({ url });
+      else chrome.tabs.update({ url });
+    } else if (newTab) {
+      window.open(url, "_blank", "noopener");
+    } else {
+      window.location.href = url;
+    }
+  } else if (hasChrome && chrome.search && chrome.search.query) {
+    chrome.search.query({ text, disposition: newTab ? "NEW_TAB" : "CURRENT_TAB" });
+  } else {
+    const url = `https://www.google.com/search?q=${encodeURIComponent(text)}`;
+    if (newTab) window.open(url, "_blank", "noopener");
+    else window.location.href = url;
+  }
 }
 
 function setupComposer() {
   const form = $("composer");
   const input = $("query");
   const send = $("send");
-  input.addEventListener("input", () => {
-    send.disabled = input.value.trim() === "";
+  const sync = () => {
+    const text = input.value.trim();
+    send.disabled = !text;
+    send.setAttribute("aria-label", text && looksLikeUrl(text) ? `Go to ${hostOf(withScheme(text))}` : "Search");
+  };
+  input.addEventListener("input", sync);
+  input.addEventListener("keydown", (ev) => {
+    if (ev.isComposing) return;
+    if (ev.key === "Escape") {
+      // first Escape clears the box, the next one leaves it
+      ev.stopPropagation();
+      if (input.value) input.value = "";
+      else input.blur();
+      sync();
+    } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      const text = input.value.trim();
+      if (text) go(text, true);
+    }
   });
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
-    if (looksLikeUrl(text)) {
-      window.location.href = withScheme(text);
-    } else if (typeof chrome !== "undefined" && chrome.search && chrome.search.query) {
-      chrome.search.query({ text, disposition: "CURRENT_TAB" });
-    } else {
-      window.location.href = `https://www.google.com/search?q=${encodeURIComponent(text)}`;
-    }
+    if (text) go(text, false);
   });
 }
 
@@ -1490,9 +2834,11 @@ function siteIcon(url) {
   return letter;
 }
 
+
 function fillShortcuts(sites, own) {
   const nav = $("shortcuts");
   nav.replaceChildren();
+  nav.setAttribute("aria-label", own ? "My sites" : "Most visited sites");
   for (const site of sites) {
     const a = document.createElement("a");
     a.className = "shortcut";
@@ -1511,29 +2857,76 @@ function fillShortcuts(sites, own) {
     add.addEventListener("click", () => openTweaks("tw-site-url"));
     nav.append(add);
   }
+  nav.scrollLeft = 0;
+  syncComposer();
 }
 
 function renderShortcuts() {
   const nav = $("shortcuts");
-  nav.hidden = !settings.shortcuts;
-  if (!settings.shortcuts) return;
+  if (!settings.shortcuts) {
+    nav.replaceChildren();
+    syncComposer();
+    return;
+  }
   if (settings.sites === "mine") {
     fillShortcuts(settings.mySites, true);
     return;
   }
   if (typeof chrome === "undefined" || !chrome.topSites) {
-    nav.replaceChildren();
+    fillShortcuts([], false);
     return;
   }
   chrome.topSites.get((sites) => {
     // the source may have changed while Chrome was answering
-    if (settings.shortcuts && settings.sites === "top") fillShortcuts((sites || []).slice(0, 6), false);
+    if (settings.shortcuts && settings.sites === "top") fillShortcuts((sites || []).slice(0, 8), false);
   });
+}
+
+// With no shortcuts to show, the search box drops its second row and the
+// send button moves up next to the field.
+function syncComposer() {
+  const form = $("composer");
+  const nav = $("shortcuts");
+  const send = $("send");
+  const solo = !nav.children.length;
+  nav.hidden = solo;
+  form.classList.toggle("solo", solo);
+  const home = solo ? form.querySelector(".composer-field") : form.querySelector(".composer-row");
+  if (send.parentElement !== home) home.append(send);
+  syncShortcutFades();
+  updateZone();
+}
+
+// fade whichever edge of the shortcut row has more chips beyond it
+function syncShortcutFades() {
+  const nav = $("shortcuts");
+  const more = nav.scrollWidth - nav.clientWidth;
+  nav.classList.toggle("fade-l", nav.scrollLeft > 2);
+  nav.classList.toggle("fade-r", more > 2 && nav.scrollLeft < more - 2);
+}
+
+function setupShortcutScroll() {
+  const nav = $("shortcuts");
+  nav.addEventListener("scroll", syncShortcutFades, { passive: true });
+  // a plain mouse wheel scrolls the row sideways when it overflows
+  nav.addEventListener(
+    "wheel",
+    (ev) => {
+      if (nav.scrollWidth <= nav.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      nav.scrollLeft += ev.deltaY;
+      ev.preventDefault();
+    },
+    { passive: false },
+  );
 }
 
 /* =========================================================================
    UI: animal picker
    ========================================================================= */
+
+function keyFor(n) {
+  return n < 9 ? String(n + 1) : n === 9 ? "0" : "";
+}
 
 function setupPicker() {
   const picker = $("picker");
@@ -1543,13 +2936,16 @@ function setupPicker() {
     b.type = "button";
     b.setAttribute("role", "radio");
     b.dataset.value = A.id;
-    b.title = `${A.label} (${n + 1})`;
+    const key = keyFor(n);
+    b.title = key ? `${A.label} (${key})` : A.label;
+    if (key) b.setAttribute("aria-keyshortcuts", key);
     const dot = document.createElement("span");
     dot.className = "dot";
     dot.style.setProperty("--swatch", `rgb(${A.swatch.join(",")})`);
-    dot.style.setProperty("--swatch-light", `rgb(${toLight(A.swatch).join(",")})`);
+    dot.style.setProperty("--swatch-light", `rgb(${natural(A.swatch[0], A.swatch[1], A.swatch[2], 0.8).join(",")})`);
     dot.setAttribute("aria-hidden", "true");
     const label = document.createElement("span");
+    label.className = "label";
     label.textContent = A.label;
     b.append(dot, label);
     b.addEventListener("click", () => {
@@ -1568,6 +2964,8 @@ function setupPicker() {
     });
     const active = buttons.find((b) => b.dataset.value === current);
     if (!active) return;
+    // keyboard focus follows the selection (e.g. after pressing a number key)
+    if (picker.contains(document.activeElement) && document.activeElement !== active) active.focus();
     if (!animate) thumb.style.transition = "none";
     thumb.style.translate = `${active.offsetLeft}px 0`;
     thumb.style.width = `${active.offsetWidth}px`;
@@ -1592,7 +2990,23 @@ function setupPicker() {
     buttons[next].focus();
   });
 
-  new ResizeObserver(() => sync(false)).observe(picker);
+  // Labels collapse to coloured dots (the chosen one keeps its name) when the
+  // full picker would run into the buttons on the right.
+  let fullWidth = 0;
+  const fit = () => {
+    const tools = document.querySelector(".top-tools");
+    if (!picker.classList.contains("compact")) fullWidth = picker.offsetWidth;
+    const room = window.innerWidth - 2 * ((tools ? tools.offsetWidth : 0) + 28);
+    const compact = fullWidth > room;
+    if (compact !== picker.classList.contains("compact")) {
+      picker.classList.toggle("compact", compact);
+      sync(false);
+    }
+  };
+  new ResizeObserver(() => {
+    fit();
+    sync(false);
+  }).observe(document.body);
   return sync;
 }
 
@@ -1604,10 +3018,10 @@ const CONTROLS = [
   { section: "You" },
   { key: "name", label: "Your name", type: "text", placeholder: "Shown in the greeting" },
   { key: "clock24", label: "24-hour clock", type: "switch" },
-  { key: "shortcuts", label: "Show shortcuts", type: "switch" },
+  { key: "shortcuts", label: "Show site shortcuts", type: "switch" },
   {
     key: "sites",
-    label: "Shortcuts",
+    label: "Shortcuts show",
     type: "choice",
     options: [
       { value: "top", label: "Most visited" },
@@ -1619,8 +3033,8 @@ const CONTROLS = [
   { section: "New tab" },
   { key: "random", label: "Random animal each new tab", type: "switch" },
   { section: "Interaction" },
-  { key: "reach", label: "Tap reach", type: "range", min: 80, max: 480, step: 10, fmt: (v) => `${v | 0}px` },
-  { key: "scare", label: "Startle strength", type: "range", min: 0, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) },
+  { key: "reach", label: "Click reach", type: "range", min: 80, max: 480, step: 10, fmt: (v) => `${v | 0}px` },
+  { key: "scare", label: "Startle strength", type: "range", min: 0, max: 2, step: 0.05, fmt: (v) => (v ? v.toFixed(2) : "off"), when: () => !ANIMAL_BY_ID[current].feeds && !ANIMAL_BY_ID[current].sync },
   { section: "Movement" },
   { key: "density", label: "Density", type: "range", min: 0.2, max: 2.5, step: 0.05, fmt: (v) => v.toFixed(2) },
   { key: "speed", label: "Speed", type: "range", min: 0.1, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) },
@@ -1638,12 +3052,15 @@ const CONTROLS = [
       { value: "light", label: "Light" },
     ],
   },
+  { key: "scenery", label: "Scenery", type: "switch", note: "A backdrop for each animal: pond, meadow, sky…" },
+  { key: "timeOfDay", label: "Time of day", type: "switch", note: "Dawn, dusk and night tint the scene." },
   { key: "size", label: "Size", type: "range", min: 0.5, max: 2.2, step: 0.05, fmt: (v) => v.toFixed(2) },
   { key: "depth", label: "Depth", type: "range", min: 0, max: 1, step: 0.01, fmt: (v) => v.toFixed(2) },
   { key: "cell", label: "Cell size", type: "range", min: 6, max: 16, step: 1, fmt: (v) => `${v | 0}px` },
   { key: "trails", label: "ASCII trails", type: "switch" },
   { key: "bokeh", label: "Foreground blur", type: "switch" },
   { section: "Power" },
+  { key: "still", label: "Pause animation", type: "switch", note: "Or press P." },
   {
     key: "fps",
     label: "Frame rate",
@@ -1654,9 +3071,12 @@ const CONTROLS = [
       { value: 0, label: "Max" },
     ],
   },
-  { key: "batterySaver", label: "Battery saver", type: "switch", note: "On battery: 30 fps and no foreground blur." },
+  { key: "batterySaver", label: "Battery saver", type: "switch", note: "On battery: 30 fps, no foreground blur or drifting particles." },
   { key: "idle", label: "Pause when idle", type: "range", min: 0, max: 10, step: 1, fmt: (v) => (v ? `after ${v | 0} min` : "never") },
 ];
+
+// settings that Reset leaves alone: they are yours, not tweaks
+const KEEP_ON_RESET = ["name", "clock24", "shortcuts", "sites", "mySites", "animal", "random", "still"];
 
 const controlEls = {};
 
@@ -1670,27 +3090,58 @@ function setValue(c, v) {
   saveSettings();
   onSettingChanged(c.key);
   syncVisibility();
+  syncReset();
 }
 
 function onSettingChanged(key) {
-  if (key === "density" || key === "bokeh" || key === "batterySaver") syncPopulation();
+  if (key === "density" || key === "bokeh" || key === "batterySaver" || key === "size") syncPopulation();
   if (key === "cell") {
     resize();
+    syncPopulation();
   }
   if (key === "name" || key === "clock24") updateClock();
   if (key === "shortcuts" || key === "sites" || key === "mySites") renderShortcuts();
   if (key === "theme") applyTheme();
   if (key === "idle") wake(); // restart the idle countdown
+  if (key === "scenery" || key === "timeOfDay") {
+    updateMood();
+    buildScene(true);
+  }
+  if (key === "still") applyStill();
+  redraw(); // a paused frame shows the change straight away
 }
 
-// set by buildTweaks: opens the panel and optionally focuses a field in it
+function toggleStill() {
+  settings.still = !settings.still;
+  saveSettings();
+  applyStill();
+  syncTweaks();
+}
+
+let stillApplied = false;
+function applyStill() {
+  if (settings.still === stillApplied) return;
+  stillApplied = settings.still;
+  if (settings.still) {
+    stopLoop();
+    redraw();
+    showHint("Animation paused · press P to resume", 3800);
+  } else {
+    hideHint();
+    startLoop();
+  }
+  announce(settings.still ? "Animation paused" : "Animation resumed");
+}
+
+// set by buildTweaks
 let openTweaks = () => {};
+let closeTweaks = () => false;
 
 function buildTweaks() {
   const body = $("tweaksBody");
   for (const c of CONTROLS) {
     if (c.section) {
-      const h = document.createElement("div");
+      const h = document.createElement("h3");
       h.className = "tweaks-section";
       h.textContent = c.section;
       body.append(h);
@@ -1711,16 +3162,20 @@ function buildTweaks() {
     label.id = `${id}-label`;
     label.textContent = c.label;
     row.append(label);
+    let noteId = "";
+    if (c.note) noteId = `${id}-note`;
 
     if (c.type === "choice") {
+      // a radio group: one Tab stop, arrow keys move the choice
       const group = document.createElement("div");
       group.className = "segmented";
       group.id = id;
-      group.setAttribute("role", "group");
+      group.setAttribute("role", "radiogroup");
       group.setAttribute("aria-labelledby", label.id);
       const buttons = c.options.map((opt) => {
         const b = document.createElement("button");
         b.type = "button";
+        b.setAttribute("role", "radio");
         b.textContent = opt.label;
         b.addEventListener("click", () => {
           setValue(c, opt.value);
@@ -1729,13 +3184,23 @@ function buildTweaks() {
         group.append(b);
         return b;
       });
+      group.addEventListener("keydown", (ev) => {
+        const step = ev.key === "ArrowRight" || ev.key === "ArrowDown" ? 1 : ev.key === "ArrowLeft" || ev.key === "ArrowUp" ? -1 : 0;
+        if (!step) return;
+        ev.preventDefault();
+        const n = (c.options.findIndex((o) => o.value === getValue(c)) + step + c.options.length) % c.options.length;
+        setValue(c, c.options[n].value);
+        paintChoice(c);
+        buttons[n].focus();
+      });
       // a label can't point at a group, so clicking it focuses the chosen option
       label.addEventListener("click", () => buttons[c.options.findIndex((o) => o.value === getValue(c))]?.focus());
       row.append(group);
-      controlEls[c.key] = { c, row, input: group, buttons };
+      controlEls[c.key] = { c, row, label, input: group, buttons };
     } else if (c.type === "range") {
       const o = document.createElement("output");
       o.htmlFor = id;
+      o.setAttribute("aria-live", "off"); // the slider announces its own value
       const input = document.createElement("input");
       input.type = "range";
       input.id = id;
@@ -1743,12 +3208,11 @@ function buildTweaks() {
       input.max = c.max;
       input.step = c.step;
       input.addEventListener("input", () => {
-        const v = parseFloat(input.value);
-        setValue(c, v);
+        setValue(c, parseFloat(input.value));
         paintRange(c);
       });
       row.append(o, input);
-      controlEls[c.key] = { c, row, input, o };
+      controlEls[c.key] = { c, row, label, input, o };
     } else if (c.type === "switch") {
       const b = document.createElement("button");
       b.type = "button";
@@ -1760,7 +3224,7 @@ function buildTweaks() {
         paintSwitch(c);
       });
       row.append(b);
-      controlEls[c.key] = { c, row, input: b };
+      controlEls[c.key] = { c, row, label, input: b };
     } else {
       const input = document.createElement("input");
       input.type = "text";
@@ -1770,13 +3234,15 @@ function buildTweaks() {
       input.spellcheck = false;
       input.addEventListener("input", () => setValue(c, input.value));
       row.append(input);
-      controlEls[c.key] = { c, row, input };
+      controlEls[c.key] = { c, row, label, input };
     }
     if (c.note) {
       const note = document.createElement("p");
       note.className = "control-note";
+      note.id = noteId;
       note.textContent = c.note;
       row.append(note);
+      controlEls[c.key].input.setAttribute("aria-describedby", noteId);
     }
     body.append(row);
   }
@@ -1786,7 +3252,10 @@ function buildTweaks() {
   const setOpen = (open) => {
     panel.hidden = !open;
     toggle.setAttribute("aria-expanded", String(open));
-    if (open) syncTweaks();
+    if (open) {
+      syncTweaks();
+      syncPanelFade();
+    }
   };
   openTweaks = (focusId) => {
     setOpen(true);
@@ -1794,30 +3263,64 @@ function buildTweaks() {
     if (el) {
       el.scrollIntoView({ block: "nearest" });
       el.focus();
+    } else {
+      panel.focus(); // Tab then moves through the panel, not the rest of the page
     }
   };
-  toggle.addEventListener("click", () => setOpen(panel.hidden));
+  closeTweaks = () => {
+    if (panel.hidden) return false;
+    const hadFocus = panel.contains(document.activeElement);
+    setOpen(false);
+    if (hadFocus) toggle.focus();
+    return true;
+  };
+  toggle.addEventListener("click", () => (panel.hidden ? openTweaks() : closeTweaks()));
   $("tweaksClose").addEventListener("click", (ev) => {
     setOpen(false);
     // return focus only for keyboard users, so mouse users don't get a stray focus ring
     if (ev.detail === 0) toggle.focus();
   });
   $("tweaksReset").addEventListener("click", () => {
-    // your name, picks and site list are content, not tweaks: keep them
-    const keep = { name: settings.name, animal: settings.animal, random: settings.random, sites: settings.sites, mySites: settings.mySites };
+    const before = structuredClone(settings);
+    const keep = Object.fromEntries(KEEP_ON_RESET.map((k) => [k, settings[k]]));
     settings = { ...structuredClone(DEFAULTS), ...keep };
-    saveSettings();
-    applyTheme();
-    resize();
-    syncPopulation();
-    updateClock();
-    renderShortcuts();
-    syncTweaks();
-    wake();
+    afterBulkChange();
+    showToast("Tweaks reset", "Undo", () => {
+      settings = before;
+      afterBulkChange();
+    });
   });
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && !panel.hidden) setOpen(false);
-  });
+
+  const scroller = $("tweaksBody");
+  scroller.addEventListener("scroll", syncPanelFade, { passive: true });
+}
+
+// after Reset or Undo: bring everything in line with the new settings
+function afterBulkChange() {
+  saveSettings();
+  applyTheme();
+  updateMood();
+  resize();
+  syncPopulation();
+  updateClock();
+  renderShortcuts();
+  syncTweaks();
+  applyStill();
+  redraw();
+}
+
+// a fade at the bottom of the panel while there's more below
+function syncPanelFade() {
+  const s = $("tweaksBody");
+  $("tweaks").classList.toggle("more", s.scrollTop + s.clientHeight < s.scrollHeight - 4);
+}
+
+// Reset only does something when a tweak differs from its default
+function syncReset() {
+  const btn = $("tweaksReset");
+  if (!btn) return;
+  const strip = (s) => JSON.stringify(Object.fromEntries(Object.entries(s).filter(([k]) => !KEEP_ON_RESET.includes(k))));
+  btn.disabled = strip(settings) === strip(DEFAULTS);
 }
 
 function paintRange(c) {
@@ -1825,6 +3328,7 @@ function paintRange(c) {
   const v = getValue(c);
   input.value = v;
   o.textContent = c.fmt(v);
+  input.setAttribute("aria-valuetext", c.fmt(v));
   input.style.setProperty("--p", `${((v - c.min) / (c.max - c.min)) * 100}%`);
 }
 
@@ -1834,7 +3338,11 @@ function paintSwitch(c) {
 
 function paintChoice(c) {
   const v = getValue(c);
-  controlEls[c.key].buttons.forEach((b, n) => b.setAttribute("aria-pressed", String(c.options[n].value === v)));
+  controlEls[c.key].buttons.forEach((b, n) => {
+    const on = c.options[n].value === v;
+    b.setAttribute("aria-checked", String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
 }
 
 // rows that only make sense with another setting on (e.g. the site list)
@@ -1847,7 +3355,9 @@ function syncVisibility() {
 
 function syncTweaks() {
   for (const key in controlEls) {
-    const { c, input } = controlEls[key];
+    const { c, input, label } = controlEls[key];
+    // Direction and Spread are kept per animal: say which one they apply to
+    if (c.tune) label.textContent = `${c.label} · ${ANIMAL_BY_ID[current].label}`;
     if (c.type === "range") paintRange(c);
     else if (c.type === "switch") paintSwitch(c);
     else if (c.type === "choice") paintChoice(c);
@@ -1855,6 +3365,7 @@ function syncTweaks() {
     else if (document.activeElement !== input) input.value = getValue(c);
   }
   syncVisibility();
+  syncReset();
 }
 
 /* ---------- "My sites" editor ---------- */
@@ -1872,6 +3383,7 @@ function buildSiteEditor(row) {
   url.id = "tw-site-url";
   url.placeholder = "Address, e.g. github.com";
   url.setAttribute("aria-label", "Site address");
+  url.setAttribute("aria-describedby", "tw-site-msg");
   url.spellcheck = false;
   const name = document.createElement("input");
   name.type = "text";
@@ -1885,31 +3397,38 @@ function buildSiteEditor(row) {
   add.textContent = "Add";
   const msg = document.createElement("p");
   msg.className = "control-note";
+  msg.id = "tw-site-msg";
   msg.setAttribute("aria-live", "polite");
   form.append(url, name, add);
 
+  const fail = (text) => {
+    msg.textContent = text;
+    msg.classList.add("error");
+    url.setAttribute("aria-invalid", "true");
+    url.focus();
+  };
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    if (settings.mySites.length >= MAX_SITES) {
-      msg.textContent = `You can keep up to ${MAX_SITES} sites. Remove one first.`;
-      return;
-    }
+    if (settings.mySites.length >= MAX_SITES) return fail(`You can keep up to ${MAX_SITES} sites. Remove one first.`);
     const href = siteUrl(url.value);
-    if (!href) {
-      msg.textContent = url.value.trim() ? "That doesn't look like a web address." : "Type an address first.";
-      url.focus();
-      return;
-    }
-    settings.mySites = [...settings.mySites, { url: href, title: name.value.trim().slice(0, 40) }];
+    if (!href) return fail(url.value.trim() ? "That doesn't look like a web address." : "Type an address first.");
+    if (settings.mySites.some((s) => s.url === href)) return fail("That site is already in your list.");
+    const site = { url: href, title: name.value.trim().slice(0, 40) };
+    settings.mySites = [...settings.mySites, site];
     url.value = name.value = "";
     msg.textContent = "";
     url.focus();
     commitSites();
+    announce(`Added ${shortTitle(site, true)}`);
   });
-  url.addEventListener("input", () => (msg.textContent = ""));
+  url.addEventListener("input", () => {
+    msg.textContent = "";
+    msg.classList.remove("error");
+    url.removeAttribute("aria-invalid");
+  });
 
   row.append(list, form, msg);
-  return { list, msg };
+  return { list, msg, add, url };
 }
 
 function commitSites() {
@@ -1924,12 +3443,19 @@ function moveSite(from, to) {
   sites.splice(to, 0, site);
   settings.mySites = sites;
   commitSites();
+  // keep focus on the site that moved, on the button that still makes sense
+  const list = controlEls.mySites.list;
+  const dir = to < from ? "up" : "down";
+  const b = list.querySelector(`[data-focus-key="${dir}-${to}"]:not(:disabled)`) || list.querySelector(`[data-focus-key="${dir === "up" ? "down" : "up"}-${to}"]`);
+  if (b) b.focus();
+  announce(`Moved ${shortTitle(site, true)} to position ${to + 1} of ${sites.length}`);
 }
 
 function paintSites() {
-  const { list } = controlEls.mySites;
+  const { list, add, url } = controlEls.mySites;
   const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
   list.replaceChildren();
+  const count = settings.mySites.length;
   settings.mySites.forEach((site, n) => {
     const li = document.createElement("li");
     const title = document.createElement("span");
@@ -1951,18 +3477,146 @@ function paintSites() {
       siteIcon(site.url),
       title,
       tool("Move up", "↑", "up", () => moveSite(n, n - 1), n === 0),
+      tool("Move down", "↓", "down", () => moveSite(n, n + 1), n === count - 1),
       tool("Remove", "✕", "remove", () => {
         settings.mySites = settings.mySites.filter((_, i) => i !== n);
         commitSites();
+        announce(`Removed ${shortTitle(site, true)}`);
+        // focus the next site's remove button, or the address field
+        const next = list.querySelector(`[data-focus-key="remove-${Math.min(n, settings.mySites.length - 1)}"]`) || url;
+        next.focus();
       }),
     );
     list.append(li);
   });
-  list.hidden = !settings.mySites.length;
-  // keep keyboard focus on the same button after the list is redrawn
-  if (focused) {
-    const again = list.querySelector(`[data-focus-key="${focused}"]:not(:disabled)`) || $("tw-site-url");
-    again.focus();
+  list.hidden = !count;
+  const full = count >= MAX_SITES;
+  add.disabled = full;
+  url.disabled = full;
+  url.placeholder = full ? `Full: ${MAX_SITES} sites` : "Address, e.g. github.com";
+  if (focused && !list.contains(document.activeElement)) {
+    const again = list.querySelector(`[data-focus-key="${focused}"]:not(:disabled)`);
+    if (again) again.focus();
+  }
+}
+
+/* =========================================================================
+   UI: help, welcome, toast, announcements
+   ========================================================================= */
+
+// screen-reader announcements (the visual hint is hidden from them)
+let announceTimer = 0;
+function announce(text) {
+  const el = $("announce");
+  if (!el) return;
+  el.textContent = "";
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => (el.textContent = text), 60);
+}
+
+let toastTimer = 0;
+function showToast(text, action, onAction, ms = 6000) {
+  const el = $("toast");
+  const msg = el.querySelector(".toast-text");
+  const btn = el.querySelector("button");
+  msg.textContent = text;
+  btn.textContent = action;
+  btn.onclick = () => {
+    hideToast();
+    onAction();
+  };
+  el.hidden = false;
+  announce(`${text}. ${action} available.`);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, ms);
+}
+
+function hideToast() {
+  const el = $("toast");
+  if (el) el.hidden = true;
+}
+
+let helpReturn = null;
+function helpOpen() {
+  return !$("help").hidden;
+}
+
+function openHelp() {
+  const dlg = $("help");
+  const A = ANIMAL_BY_ID[current];
+  $("helpTap").textContent = A.tapHelp;
+  $("helpAnimal").textContent = A.label;
+  const shy = ANIMALS.filter((a) => a.hoverShy).map((a) => a.id); // ids are the plural names
+  $("helpShy").textContent = `${shy.slice(0, -1).join(", ")} and ${shy.at(-1)} shy away from it.`;
+  helpReturn = document.activeElement;
+  dlg.hidden = false;
+  $("helpClose").focus();
+  dismissWelcome();
+}
+
+function closeHelp() {
+  const dlg = $("help");
+  if (dlg.hidden) return false;
+  dlg.hidden = true;
+  // back to where you were; opened from the page itself, focus just leaves the dialog
+  if (helpReturn && helpReturn !== document.body && document.contains(helpReturn)) helpReturn.focus();
+  else if (dlg.contains(document.activeElement)) document.activeElement.blur();
+  helpReturn = null;
+  return true;
+}
+
+function setupHelp() {
+  const dlg = $("help");
+  if (!/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) $("helpMod").textContent = "Ctrl";
+  $("helpToggle").addEventListener("click", () => (helpOpen() ? closeHelp() : openHelp()));
+  $("helpClose").addEventListener("click", closeHelp);
+  $("helpTweaks").addEventListener("click", () => {
+    closeHelp();
+    openTweaks();
+  });
+  // a click on the dimmed page around the card closes it
+  dlg.addEventListener("click", (ev) => {
+    if (ev.target === dlg) closeHelp();
+  });
+  // keep Tab inside the dialog while it is open
+  dlg.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Tab") return;
+    const items = [...dlg.querySelectorAll("button, [href]")].filter((el) => !el.disabled);
+    const first = items[0];
+    const lastItem = items.at(-1);
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      lastItem.focus();
+    } else if (!ev.shiftKey && document.activeElement === lastItem) {
+      ev.preventDefault();
+      first.focus();
+    }
+  });
+  $("welcomeTips").addEventListener("click", openHelp);
+  $("welcomeClose").addEventListener("click", dismissWelcome);
+}
+
+const WELCOME_KEY = "asciiNewtab.welcomed";
+function showWelcomeOnce() {
+  let seen = true;
+  try {
+    seen = !!localStorage.getItem(WELCOME_KEY);
+  } catch {
+    seen = true;
+  }
+  if (seen) return false;
+  $("welcome").hidden = false;
+  return true;
+}
+
+function dismissWelcome() {
+  const el = $("welcome");
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  try {
+    localStorage.setItem(WELCOME_KEY, "1");
+  } catch {
+    /* best effort */
   }
 }
 
@@ -1971,6 +3625,7 @@ function paintSites() {
    ========================================================================= */
 
 const LAST_SHOWN_KEY = "asciiNewtab.lastShown";
+const HINTS_KEY = "asciiNewtab.hints";
 
 function rememberShown(id) {
   try {
@@ -1990,6 +3645,26 @@ function chooseAnimalForThisTab() {
   }
   // never show the same animal twice in a row
   return pick(ANIMALS.filter((a) => a.id !== lastShown)).id;
+}
+
+// The "click to …" hint shows the first few times each animal appears in a
+// new tab (and whenever you pick an animal), not on every single new tab.
+function hintOnNewTab() {
+  let seen = {};
+  try {
+    seen = JSON.parse(localStorage.getItem(HINTS_KEY) || "{}") || {};
+  } catch {
+    seen = {};
+  }
+  const n = seen[current] || 0;
+  if (n >= 3) return;
+  seen[current] = n + 1;
+  try {
+    localStorage.setItem(HINTS_KEY, JSON.stringify(seen));
+  } catch {
+    /* best effort */
+  }
+  showHint();
 }
 
 let hintTimer = 0;
@@ -2013,11 +3688,13 @@ function isTyping(el) {
 }
 
 async function boot() {
+  updateClock(); // fill the greeting straight away, so the layout doesn't jump
   await loadSettings();
   applyTheme();
   darkQuery.addEventListener("change", () => {
     if (settings.theme === "auto") applyTheme();
   });
+  reducedMotion.addEventListener("change", () => syncPopulation());
   watchBattery();
   try {
     await Promise.all([document.fonts.load('600 12px "Geist Mono"'), document.fonts.load('450 16px "Geist"')]);
@@ -2027,6 +3704,7 @@ async function boot() {
 
   current = chooseAnimalForThisTab();
   rememberShown(current);
+  updateMood();
   resize();
   syncPopulation(true);
 
@@ -2034,10 +3712,12 @@ async function boot() {
   const syncPicker = setupPicker();
   syncPicker(false);
   setupComposer();
+  setupShortcutScroll();
+  setupHelp();
   renderShortcuts();
   updateClock();
   let clockTimer = setInterval(updateClock, 1000);
-  showHint();
+  if (!showWelcomeOnce()) hintOnNewTab();
 
   // pause the clock while the tab is hidden; refresh it and the top sites on return
   document.addEventListener("visibilitychange", () => {
@@ -2059,18 +3739,22 @@ async function boot() {
   window.addEventListener("resize", () => {
     resize();
     syncPopulation();
-    wake(); // resizing clears the canvas, so a paused scene must redraw
+    wake();
+    redraw(); // resizing clears the canvas, so a paused scene must redraw
   });
 
-  // taps on empty space feed or startle the animals
+  // clicks on empty space feed or startle the animals
   window.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 || !ev.isPrimary) return;
-    if (ev.target.closest(".glass, .tweaks, a, button, input, label")) return;
+    if (ev.target.closest(".glass, .tweaks, .help-backdrop, .toast, .welcome, a, button, input, label")) return;
     if (document.activeElement && isTyping(document.activeElement)) document.activeElement.blur();
+    dismissWelcome();
     tap(ev.clientX * R.dpr, ev.clientY * R.dpr);
   });
 
+  // only a mouse or pen hovers; a finger lifting off shouldn't leave animals shying away
   window.addEventListener("pointermove", (ev) => {
+    if (ev.pointerType === "touch") return;
     pointer.x = ev.clientX * R.dpr;
     pointer.y = ev.clientY * R.dpr;
     pointer.active = true;
@@ -2079,15 +3763,38 @@ async function boot() {
   window.addEventListener("blur", () => (pointer.active = false));
 
   document.addEventListener("keydown", (ev) => {
+    if (ev.isComposing) return;
+    if (ev.key === "Escape") {
+      if (closeHelp() || closeTweaks()) ev.preventDefault();
+      hideToast();
+      dismissWelcome();
+      return;
+    }
     if (isTyping(document.activeElement) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (helpOpen()) return;
+    if (ev.key === "?") {
+      ev.preventDefault();
+      openHelp();
+      return;
+    }
+    // inside the Tweaks panel, keys belong to its controls
+    if (ev.target instanceof Element && ev.target.closest("#tweaks")) return;
     if (ev.key === "/") {
       ev.preventDefault();
       $("query").focus();
       return;
     }
-    const n = parseInt(ev.key, 10);
-    if (n >= 1 && n <= ANIMALS.length) {
-      switchAnimal(ANIMALS[n - 1].id);
+    if (ev.key === "p" || ev.key === "P") {
+      toggleStill();
+      return;
+    }
+    let n = -1;
+    const idx = ANIMALS.findIndex((a) => a.id === current);
+    if (ev.key === "]") n = (idx + 1) % ANIMALS.length;
+    else if (ev.key === "[") n = (idx - 1 + ANIMALS.length) % ANIMALS.length;
+    else if (/^[0-9]$/.test(ev.key)) n = ev.key === "0" ? 9 : Number(ev.key) - 1;
+    if (n >= 0 && n < ANIMALS.length) {
+      switchAnimal(ANIMALS[n].id);
       syncPicker();
     }
   });
@@ -2098,20 +3805,27 @@ async function boot() {
       if (area !== "sync" || !changes[STORAGE_KEY]) return;
       const next = changes[STORAGE_KEY].newValue;
       if (!next || JSON.stringify(next) === JSON.stringify(settings)) return;
-      const prevAnimal = settings.animal;
-      const prevCell = settings.cell;
+      const prev = settings;
       settings = sanitizeSettings(next);
       applyTheme();
-      if (settings.cell !== prevCell) resize();
-      if (!settings.random && settings.animal !== prevAnimal) showAnimal(settings.animal);
+      if (settings.cell !== prev.cell) resize();
+      if (settings.scenery !== prev.scenery || settings.timeOfDay !== prev.timeOfDay) {
+        updateMood();
+        buildScene(true);
+      }
+      if (!settings.random && settings.animal !== prev.animal) showAnimal(settings.animal);
       syncPopulation();
       syncPicker();
       updateClock();
       renderShortcuts();
+      if (settings.still !== prev.still) applyStill();
+      redraw();
     });
   }
 
-  rafId = requestAnimationFrame(frame);
+  stillApplied = settings.still;
+  if (settings.still) redraw();
+  else startLoop();
 }
 
 boot();

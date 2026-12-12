@@ -3,7 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
     <title>New Tab</title>
+    <script src="theme-init.js"></script>
     <link rel="stylesheet" href="newtab.css" />
   </head>
   <body>
@@ -23,47 +25,25 @@
       <div class="picker glass" id="picker" role="radiogroup" aria-label="Animal">
         <span class="thumb" aria-hidden="true"></span>
       </div>
-      <button type="button" class="tweaks-toggle glass" id="tweaksToggle" aria-expanded="false" aria-controls="tweaks">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
-          <circle cx="16" cy="6" r="2" />
-          <circle cx="10" cy="12" r="2" />
-          <circle cx="18" cy="18" r="2" />
-        </svg>
-        <span>Tweaks</span>
-      </button>
+      <div class="top-tools">
+        <button type="button" class="tool-button glass icon-only" id="helpToggle" aria-label="Keyboard shortcuts and tips" aria-keyshortcuts="?" title="Shortcuts and tips (?)">
+          <span aria-hidden="true">?</span>
+        </button>
+        <button type="button" class="tool-button glass" id="tweaksToggle" aria-expanded="false" aria-controls="tweaks">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
+            <circle cx="16" cy="6" r="2" />
+            <circle cx="10" cy="12" r="2" />
+            <circle cx="18" cy="18" r="2" />
+          </svg>
+          <span class="tool-label">Tweaks</span>
+        </button>
+      </div>
     </header>
 
-    <main class="stage">
-      <div class="masthead">
-        <div class="clock" id="clock" aria-live="off"></div>
-        <h1 class="greeting" id="greeting"></h1>
-      </div>
-
-      <form class="composer glass" id="composer" autocomplete="off">
-        <div class="composer-field">
-          <svg class="composer-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <circle cx="10.5" cy="10.5" r="6.5" />
-            <path d="m15.5 15.5 5 5" />
-          </svg>
-          <input id="query" name="q" type="text" placeholder="Search or type a URL" aria-label="Search or type a URL" spellcheck="false" />
-        </div>
-        <div class="composer-row">
-          <nav class="shortcuts" id="shortcuts" aria-label="Top sites"></nav>
-          <button type="submit" class="send" id="send" aria-label="Search" disabled>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 19V5M5 12l7-7 7 7" />
-            </svg>
-          </button>
-        </div>
-      </form>
-    </main>
-
-    <p class="hint" id="hint" aria-live="polite"></p>
-
-    <aside class="tweaks glass" id="tweaks" hidden aria-label="Tweaks">
+    <aside class="tweaks glass" id="tweaks" hidden aria-labelledby="tweaksTitle" tabindex="-1">
       <div class="tweaks-head">
-        <span class="tweaks-title">Tweaks</span>
+        <h2 class="tweaks-title" id="tweaksTitle">Tweaks</h2>
         <div class="tweaks-actions">
           <button type="button" class="pill" id="tweaksReset">Reset</button>
           <button type="button" class="pill icon" id="tweaksClose" aria-label="Close tweaks">
@@ -73,6 +53,86 @@
       </div>
       <div class="tweaks-body" id="tweaksBody"></div>
     </aside>
+
+    <main class="stage">
+      <div class="masthead">
+        <div class="clock" id="clock"></div>
+        <h1 class="greeting" id="greeting"></h1>
+      </div>
+
+      <form class="composer glass" id="composer" role="search" autocomplete="off">
+        <div class="composer-field">
+          <svg class="composer-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5" />
+            <path d="m15.5 15.5 5 5" />
+          </svg>
+          <input id="query" name="q" type="text" placeholder="Search or type a URL" aria-label="Search or type a URL" spellcheck="false" enterkeyhint="go" />
+        </div>
+        <div class="composer-row">
+          <nav class="shortcuts" id="shortcuts" aria-label="Most visited sites"></nav>
+          <button type="submit" class="send" id="send" aria-label="Search" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5M5 12l7-7 7 7" />
+            </svg>
+          </button>
+        </div>
+      </form>
+    </main>
+
+    <!-- visual only: screen readers get the same news from #announce -->
+    <p class="hint" id="hint" aria-hidden="true"></p>
+    <p class="sr-only" id="announce" role="status"></p>
+
+    <div class="toast glass" id="toast" hidden>
+      <span class="toast-text"></span>
+      <button type="button" class="pill"></button>
+    </div>
+
+    <div class="welcome glass" id="welcome" hidden>
+      <p>Click anywhere to play with the animals. Pick another animal at the top, or press <kbd>?</kbd> for shortcuts.</p>
+      <div class="welcome-actions">
+        <button type="button" class="pill" id="welcomeTips">Show tips</button>
+        <button type="button" class="pill" id="welcomeClose">Got it</button>
+      </div>
+    </div>
+
+    <div class="help-backdrop" id="help" hidden>
+      <div class="help glass" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+        <div class="help-head">
+          <h2 id="helpTitle">Shortcuts and tips</h2>
+          <button type="button" class="pill icon" id="helpClose" aria-label="Close">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <h3>Keyboard</h3>
+        <dl class="keys">
+          <dt><kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd></dt>
+          <dd>Pick an animal (0 is the tenth)</dd>
+          <dt><kbd>[</kbd> <kbd>]</kbd></dt>
+          <dd>Previous / next animal</dd>
+          <dt><kbd>/</kbd></dt>
+          <dd>Jump to the search box</dd>
+          <dt><kbd id="helpMod">⌘</kbd> <kbd>Enter</kbd></dt>
+          <dd>Search or open the address in a new tab</dd>
+          <dt><kbd>P</kbd></dt>
+          <dd>Pause or resume the animation</dd>
+          <dt><kbd>?</kbd></dt>
+          <dd>Show this help</dd>
+          <dt><kbd>Esc</kbd></dt>
+          <dd>Close panels, clear the search box</dd>
+        </dl>
+        <h3>Mouse</h3>
+        <dl class="keys">
+          <dt>Click (<span id="helpAnimal"></span>)</dt>
+          <dd id="helpTap"></dd>
+          <dt>Move the pointer</dt>
+          <dd id="helpShy"></dd>
+        </dl>
+        <div class="help-actions">
+          <button type="button" class="pill" id="helpTweaks">Open Tweaks</button>
+        </div>
+      </div>
+    </div>
 
     <script src="newtab.js"></script>
   </body>

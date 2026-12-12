@@ -5,7 +5,7 @@
 # ASCII Animals New Tab
 
 **A calm, animated new tab page for Chrome.**
-Pixel and ASCII animals drift behind a frosted-glass search bar. Feed the koi, startle the frogs, chase the crabs.
+Pixel and ASCII animals drift through little scenes behind a frosted-glass search bar. Feed the koi, startle the frogs, make the fireflies flash.
 
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
 [![Version](https://img.shields.io/github/v/release/Pawan-webdeveloper/Ascii-Animals-extension?label=version&color=8b5cf6)](https://github.com/Pawan-webdeveloper/Ascii-Animals-extension/releases)
@@ -36,17 +36,20 @@ Pixel and ASCII animals drift behind a frosted-glass search bar. Feed the koi, s
 
 ## Features
 
-- 🦋 **Seven animated scenes** — butterflies, koi, jellyfish, dragonflies, frogs, cranes and crabs, each with its own movement and personality.
-- 🖱️ **Interactive** — click empty space to feed the koi or startle the others. Some animals shy away from your cursor.
+- 🦋 **Eleven animals** — butterflies, koi, jellyfish, dragonflies, frogs, cranes, crabs, fireflies, minnows, sea turtles and hummingbirds, each with its own movement and personality.
+- 🏞️ **Scenes** — each animal has its own backdrop: a meadow, a koi pond with lily pads, the deep sea, reeds, open sky, a beach, a stream, a reef, a garden.
+- 🌅 **Time of day** — dawn, dusk and night tint the scene to match your clock, with stars in the night sky.
+- 🖱️ **Interactive** — click empty space to feed the koi, scatter the minnows, turn the cranes or make every firefly flash at once. Some animals shy away from your cursor.
 - 🔍 **Glass search bar** — search with your default search engine or type a web address and press Enter.
 - ⭐ **Shortcuts** — your most visited sites, or a list of up to 8 sites you pick yourself, appear under the search bar.
-- 🌗 **Light and dark** — follows your system appearance (macOS, Windows), or pick one. In light mode the animals turn to ink on paper.
+- 🌗 **Light and dark** — follows your system appearance (macOS, Windows), or pick one. In light mode the animals keep their real colours and cast a soft shadow on paper.
 - 🔋 **Battery friendly** — caps the frame rate at 60 fps (laptop screens often refresh at 120 Hz), drops to 30 fps on battery, and pauses after a few idle minutes.
 - 👋 **Greeting and clock** — a time-of-day greeting with your name, plus date and time (12 h or 24 h).
 - 🎛️ **Tweaks panel** — adjust speed, density, direction, size, cell size, ASCII trails, foreground blur and more.
 - 🎲 **Random animal mode** — a different animal on every new tab, never the same one twice in a row.
 - ☁️ **Synced settings** — your choices follow you across Chrome on every device signed in to the same profile.
-- ♿ **Accessible** — keyboard shortcuts for everything, and it slows down when your system's *reduce motion* setting is on.
+- ⌨️ **Keyboard friendly** — shortcuts for everything; press `?` to see them all.
+- ♿ **Accessible** — a pause key (`P`), screen-reader announcements, visible focus, and slower motion when your system's *reduce motion* setting is on.
 - 🪶 **Lightweight** — plain HTML, CSS and JavaScript. No frameworks, no build step, no network requests.
 
 ## Gallery
@@ -60,6 +63,8 @@ Pixel and ASCII animals drift behind a frosted-glass search bar. Feed the koi, s
 | <img src="docs/screenshots/frogs.png" alt="Frogs scene" width="420" /> | <img src="docs/screenshots/cranes.png" alt="Cranes scene" width="420" /> |
 | **Crabs** | **Tweaks panel** |
 | <img src="docs/screenshots/crabs.png" alt="Crabs scene" width="420" /> | <img src="docs/screenshots/tweaks.png" alt="Tweaks panel open over the koi scene" width="420" /> |
+
+*Screenshots were taken before version 1.3, which added scenes, time of day and four new animals.*
 
 ## Installation
 
@@ -101,64 +106,79 @@ Open `chrome://extensions` and click **Remove** on *ASCII Animals New Tab*. Your
 
 ### Choosing an animal
 
-Click an animal in the bar at the top of the page, or press its number key:
+Click an animal in the bar at the top of the page, or press its key. `[` and `]` step through all of them.
 
-| Key | Animal | What a click does |
-| :-: | --- | --- |
-| `1` | 🦋 Butterflies | They scatter. They also flutter away from your cursor. |
-| `2` | 🐟 Koi | Drops food pellets. Nearby koi rush over, distant ones drift in, and they gather to eat. |
-| `3` | 🪼 Jellyfish | They pulse away from the spot. |
-| `4` | 🪰 Dragonflies | They dart off. They also avoid your cursor. |
-| `5` | 🐸 Frogs | They leap away. |
-| `6` | 🕊️ Cranes | They veer off course. |
-| `7` | 🦀 Crabs | They bolt away. They also scuttle away from your cursor. |
+| Key | Animal | Scene | What a click does |
+| :-: | --- | --- | --- |
+| `1` | 🦋 Butterflies | Meadow | They scatter. They also flutter away from your cursor. |
+| `2` | 🐟 Koi | Koi pond | Drops food pellets. Nearby koi rush over, distant ones drift in, and they gather to eat. |
+| `3` | 🪼 Jellyfish | Deep sea | They pulse and drift away from the spot. |
+| `4` | 🪰 Dragonflies | Reeds | They dart off. They hover, then dart, and avoid your cursor. |
+| `5` | 🐸 Frogs | Lily pond | They leap away. |
+| `6` | 🕊️ Cranes | Sky | The whole flock turns away from the side you clicked. |
+| `7` | 🦀 Crabs | Beach | Claws up, then a sideways scuttle. They also avoid your cursor. |
+| `8` | ✨ Fireflies | Dusk | Every firefly flashes at once, then they drift out of step again. |
+| `9` | 🐠 Minnows | Stream | The school bursts apart, then gathers again. They avoid your cursor. |
+| `0` | 🐢 Sea turtles | Reef | They tuck their flippers in and glide away. |
+| `[` `]` | 🐦 Hummingbirds | Garden | They zip away. They hover, then dart, and avoid your cursor. |
 
-You can also use the arrow keys, `Home` and `End` while the animal bar has focus.
+You can also use the arrow keys, `Home` and `End` while the animal bar has focus. On a narrow window the bar shows coloured dots, with the name of the current animal.
 
 ### Searching
 
 - Press **`/`** to jump into the search box (or just click it).
 - Type a search and press **Enter** — it uses your browser's default search engine.
 - Type a web address like `github.com` or `localhost:3000` and press **Enter** to go straight there.
+- Hold **⌘** (Mac) or **Ctrl** while pressing **Enter** to open the result in a new tab.
+- **Esc** clears the box; press it again to leave the box.
 
 > 💡 Chrome always puts the cursor in the address bar when you open a new tab, and extensions aren't allowed to take that focus away. Click the page or press `/` once it has focus.
 
 ### Keyboard shortcuts
 
+Press **`?`** (or the **?** button next to Tweaks) to see these on the page.
+
 | Shortcut | Action |
 | --- | --- |
-| `1` – `7` | Switch animal |
+| `1` – `9`, `0` | Switch animal (`0` is the tenth) |
+| `[` `]` | Previous / next animal |
 | `/` | Focus the search box |
 | `Enter` | Search / open the typed address |
-| `Esc` | Close the Tweaks panel |
+| `⌘`/`Ctrl` + `Enter` | Search / open it in a new tab |
+| `P` | Pause or resume the animation |
+| `?` | Show shortcuts and tips |
+| `Esc` | Close the help or Tweaks panel; clear the search box |
 | `←` `→` `Home` `End` | Move between animals in the picker |
 
 ## Tweaks (settings)
 
-Click **Tweaks** in the top-right corner to open the settings panel. Changes apply instantly and are saved with Chrome sync. **Reset** restores the defaults.
+Click **Tweaks** in the top-right corner to open the settings panel. Changes apply instantly and are saved with Chrome sync. **Reset** restores the defaults for everything except the **You** section, your animal and the pause, and offers **Undo** for a few seconds.
 
 | Section | Setting | What it does |
 | --- | --- | --- |
 | **You** | Your name | Adds your name to the greeting ("Good morning, Sam"). |
 | | 24-hour clock | Switches the clock between `1:40 PM` and `13:40`. |
 | | Show shortcuts | Shows or hides the shortcuts under the search bar. |
-| | Shortcuts | **Most visited** uses Chrome's top sites. **My sites** uses your own list: type an address (and an optional name), press **Add**. Use ↑ to reorder and ✕ to remove. Up to 8 sites. |
+| | Shortcuts | **Most visited** uses Chrome's top sites. **My sites** uses your own list: type an address (and an optional name), press **Add**. Use ↑ ↓ to reorder and ✕ to remove. Up to 8 sites. If they don't all fit, scroll the row sideways. |
 | **New tab** | Random animal each new tab | Picks a different animal on every new tab, never the same twice in a row. Turn it off to go back to your own pick. |
 | **Interaction** | Tap reach | How far a click reaches (and how far koi notice food). |
-| | Startle strength | How strongly animals react to clicks. |
+| | Startle strength | How strongly animals react to clicks. **Off** makes clicks do nothing. (Not shown for koi and fireflies, whose clicks feed or flash instead.) |
 | **Movement** | Density | How many animals are on screen. |
 | | Speed | How fast they move. |
-| | Direction | The main direction of travel (remembered per animal). |
+| | Direction | The main direction of travel (remembered per animal; the label names the animal). |
 | | Spread | How much individual animals stray from that direction (remembered per animal). |
 | | Sway | How much they wobble and drift as they go. |
 | **Look** | Theme | **Auto** follows your system's light/dark appearance; **Dark** or **Light** fixes it. |
+| | Scenery | Draws each animal's backdrop: meadow, pond, sky, sea floor… Off gives a plain background. |
+| | Time of day | Tints the scene for dawn, dusk and night, following your clock. |
 | | Size | How big the animals are. |
 | | Depth | How much near and far animals differ in size and brightness. |
 | | Cell size | The size of each pixel / ASCII cell. |
 | | ASCII trails | Leaves fading ASCII characters behind moving animals. |
 | | Foreground blur | Adds large, out-of-focus animals in front for a depth-of-field effect. |
-| **Power** | Frame rate | Caps how often the scene is drawn: **30**, **60** (default) or **Max** (your screen's refresh rate, e.g. 120 Hz on a MacBook Pro). |
-| | Battery saver | When your laptop is unplugged, drops to 30 fps and turns off foreground blur. On by default. |
+| **Power** | Pause animation | Freezes the scene until you turn it back on. Same as pressing `P`. |
+| | Frame rate | Caps how often the scene is drawn: **30**, **60** (default) or **Max** (your screen's refresh rate, e.g. 120 Hz on a MacBook Pro). |
+| | Battery saver | When your laptop is unplugged, drops to 30 fps and turns off foreground blur and drifting particles. On by default. |
 | | Pause when idle | Freezes the animation after this many minutes without mouse or keyboard input (default 3). Move the mouse to wake it. |
 
 ## Permissions
@@ -187,7 +207,8 @@ Ascii-Animals-extension/
 ├── manifest.json       # Extension manifest (Manifest V3)
 ├── newtab.html         # The new tab page markup
 ├── newtab.css          # Glass UI, layout and theming
-├── newtab.js           # Animals, rendering, interaction, settings
+├── newtab.js           # Animals, scenes, rendering, interaction, settings
+├── theme-init.js       # Sets light/dark before the page paints (no flash)
 ├── icons/              # Toolbar and store icons (16, 32, 48, 128 px)
 ├── fonts/              # Geist and Geist Mono (SIL Open Font License)
 └── docs/screenshots/   # Images used in this README
@@ -196,6 +217,7 @@ Ascii-Animals-extension/
 ### How it works
 
 - Each animal is drawn procedurally onto a grid of cells on a `<canvas>`. Every cell is either a solid pixel or an ASCII character, which gives the mixed pixel / text look.
+- Each scene's backdrop is drawn once into a buffer (rebuilt on resize, theme change and once a minute for the time of day); only the swaying grass, bubbles and other particles move each frame.
 - A second canvas holds the blurred foreground animals (the *Foreground blur* option).
 - The frosted-glass surfaces use `backdrop-filter` plus an SVG displacement filter to bend what's behind them.
 - Animation runs on `requestAnimationFrame` with frame-rate-independent movement, and respects `prefers-reduced-motion`.
@@ -210,7 +232,7 @@ There's no build step. Edit the files and reload:
 
 You can also open `newtab.html` directly in a browser for quick UI work. Chrome-only features (top sites, default search engine, synced settings) are skipped and settings fall back to `localStorage`.
 
-**Adding a new animal:** add an entry to the `ANIMALS` array in `newtab.js` with an `id`, `label`, colour palette, default `direction`/`spread`, a `hint` and its draw and behaviour functions. It shows up in the picker automatically, and number keys are assigned in order.
+**Adding a new animal:** add an entry to the `ANIMALS` array in `newtab.js` with an `id` (the plural name), `label`, colour `variants`, default `direction`/`spread`, a `scene` from `SCENES`, a `hint`, a `tapHelp` line for the help dialog, and its `prep`/`sample` functions. It shows up in the picker automatically; number keys go to the first ten, and `[` `]` reach the rest.
 
 ## Troubleshooting
 
@@ -248,6 +270,8 @@ Open **Tweaks** and lower *Density*, turn off *Foreground blur*, or raise *Cell 
 <summary><b>The animals stopped moving</b></summary>
 
 After a few minutes without input the scene pauses to save power ("Paused to save power" at the bottom). Move the mouse or press a key to wake it, or set *Pause when idle* to *never* in **Tweaks → Power**.
+
+If it says "Animation paused", you (or the `P` key) paused it: press `P` again or turn off *Pause animation* in **Tweaks → Power**.
 </details>
 
 ## Contributing
