@@ -1344,10 +1344,20 @@ function defaultTune() {
   return Object.fromEntries(ANIMALS.map((a) => [a.id, { direction: a.direction, spread: a.spread }]));
 }
 
+// does this locale write times as 13:40 rather than 1:40 PM?
+function localeUses24h() {
+  try {
+    const cycle = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hourCycle;
+    return cycle === "h23" || cycle === "h24";
+  } catch {
+    return false;
+  }
+}
+
 const DEFAULTS = {
   animal: "butterflies",
   name: "",
-  clock24: false,
+  clock24: localeUses24h(),
   shortcuts: true,
   sites: "top", // "top": most visited, "mine": the list below
   mySites: [], // [{ url, title }]
@@ -1435,6 +1445,7 @@ function sanitizeSettings(raw) {
 
 let saveTimer = 0;
 function saveSettings() {
+  writeBootCache();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
@@ -1712,7 +1723,26 @@ function drawOverlay() {
 
 // draws a still frame when the loop isn't running (paused, or after a resize)
 function redraw() {
-  if (!rafId && R.W && R.H) render(0);
+  if (rafId || !R.W || !R.H) return;
+  settle();
+  render(0);
+}
+
+// Fades and cross-fades only advance while the loop runs. With it stopped,
+// jump straight to where they would end up, so a change made while paused
+// (another animal, the scenery, the density) shows at once.
+function settle() {
+  entities = entities.filter((e) => !e.leaving);
+  bokehs = bokehs.filter((e) => !e.leaving);
+  for (const e of entities.concat(bokehs)) {
+    e.fade = 1;
+    // a newcomer has not been through step() yet: give it a pose to draw
+    if (!e.posed) {
+      e.A.prep(e, settings.sway, simTime, 0);
+      e.posed = true;
+    }
+  }
+  R.sceneMix = 1;
 }
 
 /* =========================================================================
@@ -2339,7 +2369,8 @@ let bokehs = [];
 let seedCounter = 1;
 let simTime = 0;
 let current = DEFAULTS.animal; // the animal shown in this tab (can differ from the saved pick in random mode)
-const pointer = { x: -1e9, y: -1e9, active: false };
+// `clear`: the pointer rests on the scene itself, not on a button or a panel
+const pointer = { x: -1e9, y: -1e9, active: false, clear: false };
 const foods = []; // koi pellets: { x, y, vx, vy, age, life, tint }
 const ripples = []; // tap feedback: { x, y, age, dur, maxR, chars, color, alpha, sparse }
 const props = []; // what a click leaves behind: flowers (butterflies), flies (frogs)
@@ -2465,19 +2496,43 @@ function showAnimal(id) {
   props.length = 0;
   flock.v = null;
   school.ball = null;
+  ripples.length = 0;
+  // trails only fade while the loop runs: don't leave the last animal's behind
+  if (!rafId && R.tLife) R.tLife.fill(0);
   syncPopulation();
   buildScene(true);
   redraw();
   return true;
 }
 
+let keepOffered = false;
 function switchAnimal(id) {
   if (!showAnimal(id)) return;
   settings.animal = id;
   rememberShown(id);
   saveSettings();
   announce(`${ANIMAL_BY_ID[id].label} selected`);
-  showHint(); // a new animal: say what a click does
+  // a new animal: say what a click does (or why nothing moves)
+  if (settings.still) showHint(PAUSED_HINT);
+  else showHint();
+  // Random mode would bring another animal on the next tab: offer, once, to
+  // stay with this one instead of letting the pick quietly not stick.
+  // While that offer is still up, another pick renames it to match.
+  if (settings.random && (!keepOffered || toastTag === "keep")) {
+    keepOffered = true;
+    showToast(
+      "Random animal is on",
+      `Keep ${ANIMAL_BY_ID[id].label}`,
+      () => {
+        settings.random = false;
+        settings.animal = current;
+        saveSettings();
+        syncTweaks();
+        announce(`Random animal off. New tabs will show ${ANIMAL_BY_ID[current].label}.`);
+      },
+      { tag: "keep" },
+    );
+  }
 }
 
 /* ---------- taps: feeding and startling ---------- */
@@ -2501,12 +2556,34 @@ function addRipple(x, y, opts = {}) {
   if (ripples.length > 24) ripples.shift();
 }
 
+const PAUSED_HINT = "Animation paused · press P to resume";
+
 // each animal has its own answer to a click (see onTap in ANIMALS)
 function tap(x, y) {
-  if (settings.still) return;
+  if (settings.still) {
+    // nothing can react while frozen: say why, rather than ignore the click
+    showHint(PAUSED_HINT);
+    return;
+  }
   const A = ANIMAL_BY_ID[current];
   hideHint();
   A.onTap(x, y, A);
+}
+
+// Space or Enter does what a click does: at the pointer if it rests on the
+// scene, otherwise at a random spot clear of the text and the edges.
+function tapFromKeyboard() {
+  let x = pointer.x;
+  let y = pointer.y;
+  if (!pointer.active || !pointer.clear || inZone(x / R.cell, y / R.cell, 1)) {
+    for (let tries = 0; tries < 16; tries++) {
+      x = rand(0.12, 0.88) * R.W;
+      y = rand(0.2, 0.86) * R.H;
+      if (!inZone(x / R.cell, y / R.cell, 1.3)) break;
+    }
+  }
+  dismissWelcome();
+  tap(x, y);
 }
 
 /* ---------- simulation ---------- */
@@ -2579,6 +2656,7 @@ function step(dt) {
     e.phaseMod = 1;
     e.turnMod = 1;
     A.prep(e, settings.sway, t, dt);
+    e.posed = true;
     // walkers and swimmers move their legs and tails exactly in step with
     // their speed, so they never slide or tread on the spot
     const gait = A.gaitLock ? sp : 0.55 + 0.45 * sp;
@@ -3159,6 +3237,7 @@ function watchBattery() {
         const was = onBattery;
         onBattery = !battery.charging;
         if (was !== onBattery) syncPopulation(); // foreground blur is skipped on battery
+        syncPowerNote();
       };
       update();
       battery.addEventListener("chargingchange", update);
@@ -3321,16 +3400,42 @@ function go(text, newTab) {
   }
 }
 
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
 function setupComposer() {
   const form = $("composer");
   const input = $("query");
   const send = $("send");
+
+  // "↵ Search · ⌘↵ new tab": what Enter will do, shown while there is text
+  const keys = $("composerKeys");
+  const kbd = (text) => Object.assign(document.createElement("kbd"), { textContent: text });
+  const verb = document.createElement("span");
+  const sep = Object.assign(document.createElement("span"), { className: "sep", textContent: "·" });
+  keys.append(kbd("↵"), verb, sep, kbd(`${IS_MAC ? "⌘" : "Ctrl "}↵`), "new tab");
+
   const sync = () => {
     const text = input.value.trim();
+    const url = !!text && looksLikeUrl(text);
     send.disabled = !text;
-    send.setAttribute("aria-label", text && looksLikeUrl(text) ? `Go to ${hostOf(withScheme(text))}` : "Search");
+    send.setAttribute("aria-label", url ? `Go to ${hostOf(withScheme(text))}` : "Search");
+    form.classList.toggle("has-text", !!text);
+    form.classList.toggle("is-url", url);
+    verb.textContent = url ? "Go" : "Search";
   };
+  sync();
   input.addEventListener("input", sync);
+  // Cmd/Ctrl-click or a middle click on the arrow opens a new tab, as on a link
+  send.addEventListener("click", (ev) => {
+    if (!ev.metaKey && !ev.ctrlKey) return;
+    ev.preventDefault();
+    const text = input.value.trim();
+    if (text) go(text, true);
+  });
+  send.addEventListener("auxclick", (ev) => {
+    const text = input.value.trim();
+    if (ev.button === 1 && text) go(text, true);
+  });
   input.addEventListener("keydown", (ev) => {
     if (ev.isComposing) return;
     if (ev.key === "Escape") {
@@ -3395,15 +3500,59 @@ function siteIcon(url) {
 }
 
 
+// What the page showed last time: the name, the clock style and the shortcut
+// chips. A new tab draws these straight away, before the settings and Chrome's
+// top sites have arrived, so nothing fills in or jumps a moment later.
+const BOOT_KEY = "asciiNewtab.boot";
+let shown = { key: "", own: false, sites: [] };
+
+function readBootCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(BOOT_KEY) || "null");
+    return c && typeof c === "object" ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBootCache() {
+  try {
+    localStorage.setItem(BOOT_KEY, JSON.stringify({ name: settings.name, clock24: settings.clock24, shortcuts: settings.shortcuts, own: shown.own, sites: shown.sites }));
+  } catch {
+    /* best effort */
+  }
+}
+
+function applyBootCache() {
+  const c = readBootCache();
+  if (!c) return;
+  if (typeof c.name === "string") settings.name = c.name.slice(0, 40);
+  if (typeof c.clock24 === "boolean") settings.clock24 = c.clock24;
+  if (c.shortcuts === false) {
+    syncComposer(); // no chips: the one-row search box from the start
+    return;
+  }
+  const sites = [];
+  for (const site of Array.isArray(c.sites) ? c.sites.slice(0, MAX_SITES) : []) {
+    const url = site && typeof site.url === "string" ? siteUrl(site.url) : null;
+    if (url) sites.push({ url, title: typeof site.title === "string" ? site.title.slice(0, 200) : "" });
+  }
+  fillShortcuts(sites, c.own === true);
+}
+
 function fillShortcuts(sites, own) {
   const nav = $("shortcuts");
+  // the same chips as before (the cached ones, or an unchanged list): leave them be
+  const key = JSON.stringify([own, sites.map((s) => [s.url, s.title || ""])]);
+  if (key === shown.key && nav.children.length) return;
+  shown = { key, own, sites: sites.map((s) => ({ url: s.url, title: s.title || "" })) };
   nav.replaceChildren();
   nav.setAttribute("aria-label", own ? "My sites" : "Most visited sites");
   for (const site of sites) {
     const a = document.createElement("a");
     a.className = "shortcut";
     a.href = site.url;
-    a.title = site.title || site.url;
+    a.dataset.tip = site.title || site.url;
     const span = document.createElement("span");
     span.textContent = shortTitle(site, own);
     a.append(siteIcon(site.url), span);
@@ -3417,15 +3566,17 @@ function fillShortcuts(sites, own) {
     add.addEventListener("click", () => openTweaks("tw-site-url"));
     nav.append(add);
   }
-  nav.scrollLeft = 0;
   syncComposer();
+  writeBootCache();
 }
 
 function renderShortcuts() {
   const nav = $("shortcuts");
   if (!settings.shortcuts) {
     nav.replaceChildren();
+    shown = { key: "", own: false, sites: [] };
     syncComposer();
+    writeBootCache();
     return;
   }
   if (settings.sites === "mine") {
@@ -3453,31 +3604,7 @@ function syncComposer() {
   form.classList.toggle("solo", solo);
   const home = solo ? form.querySelector(".composer-field") : form.querySelector(".composer-row");
   if (send.parentElement !== home) home.append(send);
-  syncShortcutFades();
   updateZone();
-}
-
-// fade whichever edge of the shortcut row has more chips beyond it
-function syncShortcutFades() {
-  const nav = $("shortcuts");
-  const more = nav.scrollWidth - nav.clientWidth;
-  nav.classList.toggle("fade-l", nav.scrollLeft > 2);
-  nav.classList.toggle("fade-r", more > 2 && nav.scrollLeft < more - 2);
-}
-
-function setupShortcutScroll() {
-  const nav = $("shortcuts");
-  nav.addEventListener("scroll", syncShortcutFades, { passive: true });
-  // a plain mouse wheel scrolls the row sideways when it overflows
-  nav.addEventListener(
-    "wheel",
-    (ev) => {
-      if (nav.scrollWidth <= nav.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
-      nav.scrollLeft += ev.deltaY;
-      ev.preventDefault();
-    },
-    { passive: false },
-  );
 }
 
 /* =========================================================================
@@ -3497,7 +3624,6 @@ function setupPicker() {
     b.setAttribute("role", "radio");
     b.dataset.value = A.id;
     const key = keyFor(n);
-    b.title = key ? `${A.label} (${key})` : A.label;
     if (key) b.setAttribute("aria-keyshortcuts", key);
     const dot = document.createElement("span");
     dot.className = "dot";
@@ -3533,8 +3659,24 @@ function setupPicker() {
       thumb.getBoundingClientRect();
       thumb.style.transition = "";
     }
+    // a very narrow window scrolls the row: keep the chosen animal in view
+    const spare = picker.scrollWidth - picker.clientWidth;
+    if (spare > 0) picker.scrollLeft = clamp(active.offsetLeft - (picker.clientWidth - active.offsetWidth) / 2, 0, spare);
     syncTweaks();
   }
+
+  // Tooltips: with only dots showing they name the animal; with the names
+  // showing they just give its key.
+  function syncTips() {
+    const compact = picker.classList.contains("compact");
+    buttons.forEach((b, n) => {
+      const key = keyFor(n);
+      const tip = compact ? (key ? `${ANIMALS[n].label} · ${key}` : ANIMALS[n].label) : key ? `Press ${key}` : "";
+      if (tip) b.dataset.tip = tip;
+      else delete b.dataset.tip;
+    });
+  }
+  syncTips();
 
   picker.addEventListener("keydown", (ev) => {
     const idx = ANIMALS.findIndex((a) => a.id === current);
@@ -3551,15 +3693,17 @@ function setupPicker() {
   });
 
   // Labels collapse to coloured dots (the chosen one keeps its name) when the
-  // full picker would run into the buttons on the right.
+  // full picker would run into the buttons on either side. It stays centred,
+  // so the wider group of buttons sets the room on both sides.
   let fullWidth = 0;
   const fit = () => {
-    const tools = document.querySelector(".top-tools");
-    if (!picker.classList.contains("compact")) fullWidth = picker.offsetWidth;
-    const room = window.innerWidth - 2 * ((tools ? tools.offsetWidth : 0) + 28);
+    const sides = [...document.querySelectorAll(".top-left, .top-tools")].map((el) => el.offsetWidth);
+    if (!picker.classList.contains("compact")) fullWidth = picker.scrollWidth + 2; // its content, plus the border
+    const room = window.innerWidth - 2 * (Math.max(0, ...sides) + 28);
     const compact = fullWidth > room;
     if (compact !== picker.classList.contains("compact")) {
       picker.classList.toggle("compact", compact);
+      syncTips();
       sync(false);
     }
   };
@@ -3574,6 +3718,13 @@ function setupPicker() {
    UI: tweaks panel
    ========================================================================= */
 
+// how the sliders write their values: a share of the normal amount, or a
+// compass bearing with an arrow pointing the way the animals will head
+const pct = (v) => `${Math.round(v * 100)}%`;
+const bearing = (v) => `${"↑↗→↘↓↙←↖"[Math.round(v / 45) % 8]} ${v | 0}°`;
+
+const BATTERY_NOTE = "On battery: 30 fps, no foreground blur or drifting particles.";
+
 const CONTROLS = [
   { section: "You" },
   { key: "name", label: "Your name", type: "text", placeholder: "Shown in the greeting" },
@@ -3581,7 +3732,7 @@ const CONTROLS = [
   { key: "shortcuts", label: "Show site shortcuts", type: "switch" },
   {
     key: "sites",
-    label: "Shortcuts show",
+    label: "Shortcuts from",
     type: "choice",
     options: [
       { value: "top", label: "Most visited" },
@@ -3590,16 +3741,15 @@ const CONTROLS = [
     when: () => settings.shortcuts,
   },
   { key: "mySites", type: "sites", when: () => settings.shortcuts && settings.sites === "mine" },
-  { section: "New tab" },
+  { section: "Animals" },
   { key: "random", label: "Random animal each new tab", type: "switch" },
-  { section: "Interaction" },
-  { key: "reach", label: "Click reach", type: "range", min: 80, max: 480, step: 10, fmt: (v) => `${v | 0}px` },
-  { section: "Movement" },
-  { key: "density", label: "Density", type: "range", min: 0.2, max: 2.5, step: 0.05, fmt: (v) => v.toFixed(2) },
-  { key: "speed", label: "Speed", type: "range", min: 0.1, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) },
-  { key: "direction", label: "Direction", type: "range", min: 0, max: 359, step: 1, tune: true, fmt: (v) => `${v | 0}°` },
-  { key: "spread", label: "Spread", type: "range", min: 0, max: 1, step: 0.01, tune: true, fmt: (v) => v.toFixed(2) },
-  { key: "sway", label: "Sway", type: "range", min: 0, max: 1, step: 0.01, fmt: (v) => v.toFixed(2) },
+  { key: "density", label: "Density", type: "range", min: 0.2, max: 2.5, step: 0.05, fmt: pct },
+  { key: "speed", label: "Speed", type: "range", min: 0.1, max: 3, step: 0.05, fmt: pct },
+  { key: "size", label: "Size", type: "range", min: 0.5, max: 2.2, step: 0.05, fmt: pct },
+  { key: "direction", label: "Direction", type: "range", min: 0, max: 359, step: 1, tune: true, fmt: bearing, note: "Where they head. Kept for each animal." },
+  { key: "spread", label: "Spread", type: "range", min: 0, max: 1, step: 0.01, tune: true, fmt: pct, note: "How far each one strays from that direction." },
+  { key: "sway", label: "Sway", type: "range", min: 0, max: 1, step: 0.01, fmt: pct, note: "How much they wobble as they go." },
+  { key: "reach", label: "Click reach", type: "range", min: 80, max: 480, step: 10, fmt: (v) => `${v | 0}px`, note: "How far from a click the animals react." },
   { section: "Look" },
   {
     key: "theme",
@@ -3613,11 +3763,10 @@ const CONTROLS = [
   },
   { key: "scenery", label: "Scenery", type: "switch", note: "A backdrop for each animal: pond, meadow, sky…" },
   { key: "timeOfDay", label: "Time of day", type: "switch", note: "Dawn, dusk and night tint the scene." },
-  { key: "size", label: "Size", type: "range", min: 0.5, max: 2.2, step: 0.05, fmt: (v) => v.toFixed(2) },
-  { key: "depth", label: "Depth", type: "range", min: 0, max: 1, step: 0.01, fmt: (v) => v.toFixed(2) },
-  { key: "cell", label: "Cell size", type: "range", min: 6, max: 16, step: 1, fmt: (v) => `${v | 0}px` },
+  { key: "depth", label: "Depth", type: "range", min: 0, max: 1, step: 0.01, fmt: pct, note: "How much smaller and fainter the far ones are." },
+  { key: "cell", label: "Cell size", type: "range", min: 6, max: 16, step: 1, fmt: (v) => `${v | 0}px`, note: "The size of each pixel and character." },
   { key: "trails", label: "ASCII trails", type: "switch" },
-  { key: "bokeh", label: "Foreground blur", type: "switch" },
+  { key: "bokeh", label: "Foreground blur", type: "switch", note: "Large, out-of-focus animals up front." },
   { section: "Power" },
   { key: "still", label: "Pause animation", type: "switch", note: "Or press P." },
   {
@@ -3625,14 +3774,20 @@ const CONTROLS = [
     label: "Frame rate",
     type: "choice",
     options: [
-      { value: 30, label: "30" },
-      { value: 60, label: "60" },
+      { value: 30, label: "30 fps" },
+      { value: 60, label: "60 fps" },
       { value: 0, label: "Max" },
     ],
   },
-  { key: "batterySaver", label: "Battery saver", type: "switch", note: "On battery: 30 fps, no foreground blur or drifting particles." },
+  { key: "batterySaver", label: "Battery saver", type: "switch", note: BATTERY_NOTE },
   { key: "idle", label: "Pause when idle", type: "range", min: 0, max: 10, step: 1, fmt: (v) => (v ? `after ${v | 0} min` : "never") },
 ];
+
+// what a slider goes back to on a double-click: its default, or the animal's
+// own for the two that are kept per animal
+function defaultFor(c) {
+  return c.tune ? ANIMAL_BY_ID[current][c.key] : DEFAULTS[c.key];
+}
 
 // settings that Reset leaves alone: they are yours, not tweaks
 const KEEP_ON_RESET = ["name", "clock24", "shortcuts", "sites", "mySites", "animal", "random", "still"];
@@ -3654,6 +3809,8 @@ function setValue(c, v) {
 
 function onSettingChanged(key) {
   if (key === "density" || key === "bokeh" || key === "batterySaver" || key === "size") syncPopulation();
+  if (key === "batterySaver") syncPowerNote();
+  if (key === "random") syncTopButtons();
   if (key === "cell") {
     resize();
     syncPopulation();
@@ -3679,12 +3836,13 @@ function toggleStill() {
 
 let stillApplied = false;
 function applyStill() {
+  syncTopButtons();
   if (settings.still === stillApplied) return;
   stillApplied = settings.still;
   if (settings.still) {
     stopLoop();
     redraw();
-    showHint("Animation paused · press P to resume", 3800);
+    showHint(PAUSED_HINT);
   } else {
     hideHint();
     startLoop();
@@ -3692,9 +3850,35 @@ function applyStill() {
   announce(settings.still ? "Animation paused" : "Animation resumed");
 }
 
+// The pause and random buttons in the top bar mirror their settings, so the
+// state stays in sight after the hint has gone.
+function syncTopButtons() {
+  const pauseBtn = $("pauseToggle");
+  const randomBtn = $("randomToggle");
+  if (!pauseBtn || !randomBtn) return;
+  pauseBtn.setAttribute("aria-pressed", String(settings.still));
+  pauseBtn.dataset.tip = settings.still ? "Resume (P)" : "Pause (P)";
+  randomBtn.setAttribute("aria-pressed", String(settings.random));
+  randomBtn.dataset.tip = settings.random ? "Random animal each new tab: on" : "Random animal each new tab: off";
+}
+
+function setupTopButtons() {
+  $("pauseToggle").addEventListener("click", toggleStill);
+  $("randomToggle").addEventListener("click", () => {
+    settings.random = !settings.random;
+    saveSettings();
+    syncTweaks();
+    const text = settings.random ? "A different animal on every new tab" : `New tabs will show ${ANIMAL_BY_ID[settings.animal].label}`;
+    showHint(text);
+    announce(text);
+  });
+  syncTopButtons();
+}
+
 // set by buildTweaks
 let openTweaks = () => {};
 let closeTweaks = () => false;
+let toggleTweaks = () => {};
 
 function buildTweaks() {
   const body = $("tweaksBody");
@@ -3770,6 +3954,21 @@ function buildTweaks() {
         setValue(c, parseFloat(input.value));
         paintRange(c);
       });
+      // one slider back to its default: double-click it or its value, or
+      // press Backspace / Delete on it
+      const restore = () => {
+        setValue(c, defaultFor(c));
+        paintRange(c);
+        announce(`${c.label} back to ${c.fmt(defaultFor(c))}`);
+      };
+      input.addEventListener("dblclick", restore);
+      o.addEventListener("dblclick", restore);
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Backspace" && ev.key !== "Delete") return;
+        ev.preventDefault();
+        restore();
+      });
+      o.dataset.tip = "Double-click to reset";
       row.append(o, input);
       controlEls[c.key] = { c, row, label, input, o };
     } else if (c.type === "switch") {
@@ -3781,6 +3980,10 @@ function buildTweaks() {
       b.addEventListener("click", () => {
         setValue(c, !getValue(c));
         paintSwitch(c);
+      });
+      // the whole row is the target (the label already clicks the switch itself)
+      row.addEventListener("click", (ev) => {
+        if (!ev.target.closest("button, label")) b.click();
       });
       row.append(b);
       controlEls[c.key] = { c, row, label, input: b };
@@ -3801,21 +4004,48 @@ function buildTweaks() {
       note.id = noteId;
       note.textContent = c.note;
       row.append(note);
+      controlEls[c.key].note = note;
       controlEls[c.key].input.setAttribute("aria-describedby", noteId);
     }
     body.append(row);
   }
 
+  // footer: which version this is, and the way back to the tips
+  const foot = document.createElement("div");
+  foot.className = "tweaks-foot";
+  const version = document.createElement("span");
+  let v = "";
+  try {
+    v = chrome.runtime.getManifest().version;
+  } catch {
+    v = ""; // opened as a plain page: no manifest to ask
+  }
+  version.textContent = v ? `ASCII Animals ${v}` : "ASCII Animals";
+  const tips = document.createElement("button");
+  tips.type = "button";
+  tips.className = "link";
+  tips.textContent = "Shortcuts and tips";
+  tips.addEventListener("click", openHelp);
+  foot.append(version, tips);
+  body.append(foot);
+
   const panel = $("tweaks");
   const toggle = $("tweaksToggle");
+  const stage = document.querySelector(".stage");
   const setOpen = (open) => {
     panel.hidden = !open;
     toggle.setAttribute("aria-expanded", String(open));
+    // on a mid-sized window the page moves over to stay clear of the panel
+    document.body.classList.toggle("tweaks-open", open);
     if (open) {
       syncTweaks();
       syncPanelFade();
     }
   };
+  // the dimmed zone behind the text follows the search box once it has moved
+  stage.addEventListener("transitionend", (ev) => {
+    if (ev.target === stage || ev.target.id === "composer") updateZone();
+  });
   openTweaks = (focusId) => {
     setOpen(true);
     const el = focusId && document.getElementById(focusId);
@@ -3833,7 +4063,8 @@ function buildTweaks() {
     if (hadFocus) toggle.focus();
     return true;
   };
-  toggle.addEventListener("click", () => (panel.hidden ? openTweaks() : closeTweaks()));
+  toggleTweaks = () => (panel.hidden ? openTweaks() : closeTweaks());
+  toggle.addEventListener("click", toggleTweaks);
   $("tweaksClose").addEventListener("click", (ev) => {
     setOpen(false);
     // return focus only for keyboard users, so mouse users don't get a stray focus ring
@@ -3844,10 +4075,16 @@ function buildTweaks() {
     const keep = Object.fromEntries(KEEP_ON_RESET.map((k) => [k, settings[k]]));
     settings = { ...structuredClone(DEFAULTS), ...keep };
     afterBulkChange();
-    showToast("Tweaks reset", "Undo", () => {
-      settings = before;
-      afterBulkChange();
-    });
+    showToast(
+      "Tweaks reset",
+      "Undo",
+      () => {
+        settings = before;
+        afterBulkChange();
+        announce("Tweaks restored");
+      },
+      { undo: true },
+    );
   });
 
   const scroller = $("tweaksBody");
@@ -3889,6 +4126,17 @@ function paintRange(c) {
   o.textContent = c.fmt(v);
   input.setAttribute("aria-valuetext", c.fmt(v));
   input.style.setProperty("--p", `${((v - c.min) / (c.max - c.min)) * 100}%`);
+  // where the tick for the default sits along the track
+  input.style.setProperty("--d", String(clamp((defaultFor(c) - c.min) / (c.max - c.min), 0, 1)));
+}
+
+// the Battery saver row says when it is at work right now
+function syncPowerNote() {
+  const el = controlEls.batterySaver && controlEls.batterySaver.note;
+  if (!el) return;
+  const active = savingPower();
+  el.textContent = active ? "Active now: running on battery." : BATTERY_NOTE;
+  el.classList.toggle("live", active);
 }
 
 function paintSwitch(c) {
@@ -3925,14 +4173,44 @@ function syncTweaks() {
   }
   syncVisibility();
   syncReset();
+  syncPowerNote();
+  syncTopButtons();
 }
 
 /* ---------- "My sites" editor ---------- */
+
+// small inline icons, so the list's buttons look the same on every system
+const ICONS = {
+  up: "M12 19V5M6 11l6-6 6 6",
+  down: "M12 5v14M6 13l6 6 6-6",
+  remove: "M6 6l12 12M18 6 6 18",
+};
+
+function icon(name) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  const attrs = { viewBox: "0 0 24 24", width: 11, height: 11, fill: "none", stroke: "currentColor", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" };
+  for (const k in attrs) svg.setAttribute(k, attrs[k]);
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+const canImportSites = typeof chrome !== "undefined" && !!chrome.topSites;
+let editingSite = -1; // the entry loaded into the form, or -1 while adding a new one
 
 function buildSiteEditor(row) {
   const list = document.createElement("ul");
   list.className = "site-list";
   list.setAttribute("aria-label", "My sites");
+
+  // an empty list can start from what Chrome already knows you visit
+  const importBtn = document.createElement("button");
+  importBtn.type = "button";
+  importBtn.className = "pill site-import";
+  importBtn.textContent = "Copy my most visited sites";
+  importBtn.hidden = true;
 
   const form = document.createElement("form");
   form.className = "site-add";
@@ -3950,15 +4228,23 @@ function buildSiteEditor(row) {
   name.setAttribute("aria-label", "Site name");
   name.maxLength = 40;
   name.spellcheck = false;
+  const actions = document.createElement("div");
+  actions.className = "site-add-actions";
   const add = document.createElement("button");
   add.type = "submit";
   add.className = "pill";
   add.textContent = "Add";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "pill";
+  cancel.textContent = "Cancel";
+  cancel.hidden = true;
+  actions.append(add, cancel);
   const msg = document.createElement("p");
   msg.className = "control-note";
   msg.id = "tw-site-msg";
   msg.setAttribute("aria-live", "polite");
-  form.append(url, name, add);
+  form.append(url, name, actions);
 
   const fail = (text) => {
     msg.textContent = text;
@@ -3968,35 +4254,85 @@ function buildSiteEditor(row) {
   };
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    if (settings.mySites.length >= MAX_SITES) return fail(`You can keep up to ${MAX_SITES} sites. Remove one first.`);
+    const editing = editingSite;
+    if (editing < 0 && settings.mySites.length >= MAX_SITES) return fail(`You can keep up to ${MAX_SITES} sites. Remove one first.`);
     const href = siteUrl(url.value);
     if (!href) return fail(url.value.trim() ? "That doesn't look like a web address." : "Type an address first.");
-    if (settings.mySites.some((s) => s.url === href)) return fail("That site is already in your list.");
+    if (settings.mySites.some((s, i) => s.url === href && i !== editing)) return fail("That site is already in your list.");
     const site = { url: href, title: name.value.trim().slice(0, 40) };
-    settings.mySites = [...settings.mySites, site];
-    url.value = name.value = "";
-    msg.textContent = "";
-    url.focus();
+    settings.mySites = editing < 0 ? [...settings.mySites, site] : settings.mySites.map((s, i) => (i === editing ? site : s));
+    stopEditingSite();
     commitSites();
-    announce(`Added ${shortTitle(site, true)}`);
+    if (editing < 0) url.focus();
+    else list.querySelector(`[data-focus-key="edit-${editing}"]`)?.focus();
+    announce(`${editing < 0 ? "Added" : "Saved"} ${shortTitle(site, true)}`);
+  });
+  cancel.addEventListener("click", () => {
+    const was = editingSite;
+    stopEditingSite();
+    paintSites();
+    (list.querySelector(`[data-focus-key="edit-${was}"]`) || url).focus();
   });
   url.addEventListener("input", () => {
     msg.textContent = "";
     msg.classList.remove("error");
     url.removeAttribute("aria-invalid");
   });
+  importBtn.addEventListener("click", () => {
+    chrome.topSites.get((sites) => {
+      const picked = [];
+      for (const s of sites || []) {
+        if (picked.length >= MAX_SITES) break;
+        const href = siteUrl(s.url);
+        if (!href || picked.some((p) => p.url === href)) continue;
+        picked.push({ url: href, title: shortTitle({ url: href, title: s.title }).slice(0, 40) });
+      }
+      if (!picked.length) return fail("Chrome has no most visited sites to copy yet.");
+      settings.mySites = picked;
+      commitSites();
+      url.focus();
+      announce(`Copied ${picked.length} sites. Edit or remove any of them.`);
+    });
+  });
 
-  row.append(list, form, msg);
-  return { list, msg, add, url };
+  row.append(list, importBtn, form, msg);
+  return { list, msg, add, cancel, url, name, importBtn };
+}
+
+// load an entry into the form, where Add becomes Save
+function editSite(n) {
+  const { url, name, msg } = controlEls.mySites;
+  const site = settings.mySites[n];
+  if (!site) return;
+  editingSite = n;
+  url.value = site.url;
+  name.value = site.title;
+  msg.textContent = "";
+  msg.classList.remove("error");
+  url.removeAttribute("aria-invalid");
+  paintSites();
+  url.focus();
+  url.select();
+}
+
+function stopEditingSite() {
+  const { url, name, msg } = controlEls.mySites;
+  editingSite = -1;
+  url.value = name.value = "";
+  msg.textContent = "";
+  msg.classList.remove("error");
+  url.removeAttribute("aria-invalid");
 }
 
 function commitSites() {
   saveSettings();
   renderShortcuts();
   paintSites();
+  syncReset();
 }
 
 function moveSite(from, to) {
+  stopEditingSite(); // positions are about to change
   const sites = [...settings.mySites];
   const [site] = sites.splice(from, 1);
   sites.splice(to, 0, site);
@@ -4011,21 +4347,27 @@ function moveSite(from, to) {
 }
 
 function paintSites() {
-  const { list, add, url } = controlEls.mySites;
+  const { list, add, cancel, url, importBtn } = controlEls.mySites;
   const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
   list.replaceChildren();
   const count = settings.mySites.length;
+  if (editingSite >= count) stopEditingSite(); // the list changed under the form (another tab)
   settings.mySites.forEach((site, n) => {
     const li = document.createElement("li");
-    const title = document.createElement("span");
+    li.classList.toggle("editing", n === editingSite);
+    const title = document.createElement("button");
+    title.type = "button";
     title.className = "site-title";
     title.textContent = shortTitle(site, true);
-    title.title = site.url;
-    const tool = (label, text, key, onClick, disabled = false) => {
+    title.setAttribute("aria-label", `Edit ${shortTitle(site, true)}`);
+    title.dataset.tip = `Edit · ${site.url}`;
+    title.dataset.focusKey = `edit-${n}`;
+    title.addEventListener("click", () => editSite(n));
+    const tool = (label, name, key, onClick, disabled = false) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "pill icon";
-      b.textContent = text;
+      b.append(icon(name));
       b.setAttribute("aria-label", `${label} ${shortTitle(site, true)}`);
       b.dataset.focusKey = `${key}-${n}`;
       b.disabled = disabled;
@@ -4035,9 +4377,10 @@ function paintSites() {
     li.append(
       siteIcon(site.url),
       title,
-      tool("Move up", "↑", "up", () => moveSite(n, n - 1), n === 0),
-      tool("Move down", "↓", "down", () => moveSite(n, n + 1), n === count - 1),
-      tool("Remove", "✕", "remove", () => {
+      tool("Move up", "up", "up", () => moveSite(n, n - 1), n === 0),
+      tool("Move down", "down", "down", () => moveSite(n, n + 1), n === count - 1),
+      tool("Remove", "remove", "remove", () => {
+        stopEditingSite();
         settings.mySites = settings.mySites.filter((_, i) => i !== n);
         commitSites();
         announce(`Removed ${shortTitle(site, true)}`);
@@ -4049,7 +4392,11 @@ function paintSites() {
     list.append(li);
   });
   list.hidden = !count;
-  const full = count >= MAX_SITES;
+  importBtn.hidden = count > 0 || !canImportSites;
+  const editing = editingSite >= 0;
+  add.textContent = editing ? "Save" : "Add";
+  cancel.hidden = !editing;
+  const full = count >= MAX_SITES && !editing;
   add.disabled = full;
   url.disabled = full;
   url.placeholder = full ? `Full: ${MAX_SITES} sites` : "Address, e.g. github.com";
@@ -4060,7 +4407,7 @@ function paintSites() {
 }
 
 /* =========================================================================
-   UI: help, welcome, toast, announcements
+   UI: help, welcome, toast, tooltips, announcements
    ========================================================================= */
 
 // screen-reader announcements (the visual hint is hidden from them)
@@ -4073,61 +4420,148 @@ function announce(text) {
   announceTimer = setTimeout(() => (el.textContent = text), 60);
 }
 
+// One toast at a time, in the stack at the bottom. It waits while the pointer
+// or the keyboard focus is on it, so its action can't slip away mid-reach.
 let toastTimer = 0;
-function showToast(text, action, onAction, ms = 6000) {
+let toastMs = 0;
+let toastAct = null; // runs the toast's action
+let toastUndo = false; // the action undoes something: Cmd/Ctrl+Z triggers it too
+let toastTag = ""; // which offer is showing, for callers that update their own
+
+function showToast(text, action, onAction, { ms = 8000, undo = false, tag = "" } = {}) {
   const el = $("toast");
-  const msg = el.querySelector(".toast-text");
   const btn = el.querySelector("button");
-  msg.textContent = text;
+  el.querySelector(".toast-text").textContent = text;
   btn.textContent = action;
-  btn.onclick = () => {
+  toastAct = () => {
     hideToast();
     onAction();
   };
+  toastUndo = undo;
+  toastTag = tag;
+  toastMs = ms;
+  btn.onclick = toastAct;
   el.hidden = false;
-  announce(`${text}. ${action} available.`);
+  announce(`${text}. ${action} available${undo ? `, or press ${IS_MAC ? "Command" : "Control"} Z` : ""}.`);
+  armToast();
+}
+
+function armToast() {
+  const el = $("toast");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, ms);
+  if (el.hidden || el.matches(":hover") || el.contains(document.activeElement)) return;
+  toastTimer = setTimeout(hideToast, toastMs);
 }
 
 function hideToast() {
   const el = $("toast");
-  if (el) el.hidden = true;
+  if (!el || el.hidden) return false;
+  clearTimeout(toastTimer);
+  if (el.contains(document.activeElement)) document.activeElement.blur();
+  el.hidden = true;
+  toastAct = null;
+  toastUndo = false;
+  toastTag = "";
+  return true;
 }
 
-let helpReturn = null;
+function setupToast() {
+  const el = $("toast");
+  const hold = () => clearTimeout(toastTimer);
+  // once let go of, it stays a few seconds more (after focus has settled)
+  const release = () =>
+    setTimeout(() => {
+      toastMs = Math.min(toastMs, 4000);
+      armToast();
+    }, 0);
+  el.addEventListener("pointerenter", hold);
+  el.addEventListener("focusin", hold);
+  el.addEventListener("pointerleave", release);
+  el.addEventListener("focusout", release);
+}
+
+// One tooltip for the whole page. It shows at once, next to whatever carries
+// a data-tip, under the pointer or the keyboard focus.
+let tipFor = null; // kept while hidden after a click, so it doesn't pop straight back
+
+function hideTip() {
+  const tip = $("tip");
+  if (tip) tip.hidden = true;
+}
+
+function setupTips() {
+  const tip = $("tip");
+  const find = (ev) => (ev.target instanceof Element ? ev.target.closest("[data-tip]") : null);
+  const show = (el) => {
+    tip.textContent = el.dataset.tip;
+    tip.hidden = false;
+    // below the element and centred on it, kept inside the window; above when there is no room
+    const r = el.getBoundingClientRect();
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    const x = clamp(r.left + r.width / 2 - w / 2, 8, Math.max(8, window.innerWidth - w - 8));
+    const y = r.bottom + 8 + h > window.innerHeight - 8 ? r.top - h - 8 : r.bottom + 8;
+    tip.style.translate = `${Math.round(x)}px ${Math.round(y)}px`;
+  };
+  document.addEventListener("pointerover", (ev) => {
+    if (ev.pointerType === "touch") return;
+    const el = find(ev);
+    if (el === tipFor) return;
+    tipFor = el;
+    if (el) show(el);
+    else hideTip();
+  });
+  document.addEventListener("focusin", (ev) => {
+    const el = find(ev);
+    if (el && ev.target.matches(":focus-visible")) {
+      tipFor = el;
+      show(el);
+    } else hideTip();
+  });
+  document.addEventListener("focusout", hideTip);
+  // it has said its piece once you click, type or scroll
+  document.addEventListener("pointerdown", hideTip, true);
+  document.addEventListener("keydown", hideTip, true);
+  document.addEventListener("scroll", hideTip, true);
+  window.addEventListener("blur", hideTip);
+  document.documentElement.addEventListener("pointerleave", () => {
+    tipFor = null;
+    hideTip();
+  });
+}
+
 function helpOpen() {
-  return !$("help").hidden;
+  return $("help").open;
 }
 
 function openHelp() {
   const dlg = $("help");
+  if (dlg.open) return;
   const A = ANIMAL_BY_ID[current];
   $("helpTap").textContent = A.tapHelp;
   $("helpAnimal").textContent = A.label;
   const shy = ANIMALS.filter((a) => a.hoverShy).map((a) => a.id); // ids are the plural names
-  $("helpShy").textContent = `${shy.slice(0, -1).join(", ")} and ${shy.at(-1)} shy away from it.`;
-  helpReturn = document.activeElement;
-  dlg.hidden = false;
+  const names = `${shy.slice(0, -1).join(", ")} and ${shy.at(-1)}`;
+  $("helpShy").textContent = `${names[0].toUpperCase()}${names.slice(1)} shy away from it.`;
+  hideTip();
+  // a real modal: the page behind is inert, Tab stays inside, Esc closes it
+  // and focus goes back to where it was
+  dlg.showModal();
   $("helpClose").focus();
   dismissWelcome();
 }
 
 function closeHelp() {
   const dlg = $("help");
-  if (dlg.hidden) return false;
-  dlg.hidden = true;
-  // back to where you were; opened from the page itself, focus just leaves the dialog
-  if (helpReturn && helpReturn !== document.body && document.contains(helpReturn)) helpReturn.focus();
-  else if (dlg.contains(document.activeElement)) document.activeElement.blur();
-  helpReturn = null;
+  if (!dlg.open) return false;
+  dlg.close();
   return true;
 }
 
 function setupHelp() {
   const dlg = $("help");
-  if (!/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) $("helpMod").textContent = "Ctrl";
-  $("helpToggle").addEventListener("click", () => (helpOpen() ? closeHelp() : openHelp()));
+  if (!IS_MAC) $("helpMod").textContent = "Ctrl";
+  $("helpToggle").addEventListener("click", openHelp);
   $("helpClose").addEventListener("click", closeHelp);
   $("helpTweaks").addEventListener("click", () => {
     closeHelp();
@@ -4137,21 +4571,20 @@ function setupHelp() {
   dlg.addEventListener("click", (ev) => {
     if (ev.target === dlg) closeHelp();
   });
-  // keep Tab inside the dialog while it is open
-  dlg.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Tab") return;
-    const items = [...dlg.querySelectorAll("button, [href]")].filter((el) => !el.disabled);
-    const first = items[0];
-    const lastItem = items.at(-1);
-    if (ev.shiftKey && document.activeElement === first) {
-      ev.preventDefault();
-      lastItem.focus();
-    } else if (!ev.shiftKey && document.activeElement === lastItem) {
-      ev.preventDefault();
-      first.focus();
-    }
-  });
+  // every animal's answer to a click, behind a fold
+  const all = $("helpAll");
+  for (const A of ANIMALS) {
+    const dt = document.createElement("dt");
+    dt.textContent = A.label;
+    const dd = document.createElement("dd");
+    dd.textContent = A.tapHelp;
+    all.append(dt, dd);
+  }
   $("welcomeTips").addEventListener("click", openHelp);
+  $("welcomePersonal").addEventListener("click", () => {
+    dismissWelcome();
+    openTweaks("tw-name");
+  });
   $("welcomeClose").addEventListener("click", dismissWelcome);
 }
 
@@ -4165,18 +4598,21 @@ function showWelcomeOnce() {
   }
   if (seen) return false;
   $("welcome").hidden = false;
+  announce("Welcome. Click anywhere to play with the animals, pick another animal at the top, or press question mark for shortcuts.");
   return true;
 }
 
 function dismissWelcome() {
   const el = $("welcome");
-  if (!el || el.hidden) return;
+  if (!el || el.hidden) return false;
+  if (el.contains(document.activeElement)) document.activeElement.blur();
   el.hidden = true;
   try {
     localStorage.setItem(WELCOME_KEY, "1");
   } catch {
     /* best effort */
   }
+  return true;
 }
 
 /* =========================================================================
@@ -4246,8 +4682,14 @@ function isTyping(el) {
   return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
 }
 
+// anything that is part of the interface rather than the scene behind it
+const UI_PARTS = ".glass, .tweaks, .help-dialog, .toast, .welcome, a, button, input, label";
+
 async function boot() {
-  updateClock(); // fill the greeting straight away, so the layout doesn't jump
+  // last time's name and shortcuts, drawn while the real settings load, so
+  // the greeting and the search box don't change shape a moment later
+  applyBootCache();
+  updateClock();
   await loadSettings();
   applyTheme();
   darkQuery.addEventListener("change", () => {
@@ -4271,12 +4713,18 @@ async function boot() {
   const syncPicker = setupPicker();
   syncPicker(false);
   setupComposer();
-  setupShortcutScroll();
   setupHelp();
+  setupToast();
+  setupTips();
+  setupTopButtons();
   renderShortcuts();
   updateClock();
+  writeBootCache();
   let clockTimer = setInterval(updateClock, 1000);
-  if (!showWelcomeOnce()) hintOnNewTab();
+  const welcomed = showWelcomeOnce();
+  // a tab that opens frozen says why; otherwise, now and then, what a click does
+  if (settings.still) showHint(PAUSED_HINT);
+  else if (!welcomed) hintOnNewTab();
 
   // pause the clock while the tab is hidden; refresh it and the top sites on return
   document.addEventListener("visibilitychange", () => {
@@ -4305,7 +4753,7 @@ async function boot() {
   // clicks on empty space feed or startle the animals
   window.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 || !ev.isPrimary) return;
-    if (ev.target.closest(".glass, .tweaks, .help-backdrop, .toast, .welcome, a, button, input, label")) return;
+    if (!(ev.target instanceof Element) || ev.target.closest(UI_PARTS)) return;
     if (document.activeElement && isTyping(document.activeElement)) document.activeElement.blur();
     dismissWelcome();
     tap(ev.clientX * R.dpr, ev.clientY * R.dpr);
@@ -4317,6 +4765,7 @@ async function boot() {
     pointer.x = ev.clientX * R.dpr;
     pointer.y = ev.clientY * R.dpr;
     pointer.active = true;
+    pointer.clear = ev.target instanceof Element && !ev.target.closest(UI_PARTS);
   });
   document.addEventListener("pointerleave", () => (pointer.active = false));
   window.addEventListener("blur", () => (pointer.active = false));
@@ -4324,19 +4773,35 @@ async function boot() {
   document.addEventListener("keydown", (ev) => {
     if (ev.isComposing) return;
     if (ev.key === "Escape") {
-      if (closeHelp() || closeTweaks()) ev.preventDefault();
-      hideToast();
-      dismissWelcome();
+      // one layer per press: the help dialog closes itself, then Tweaks,
+      // then the toast, then the welcome card
+      if (helpOpen()) return;
+      if (closeTweaks() || hideToast() || dismissWelcome()) ev.preventDefault();
       return;
     }
-    if (isTyping(document.activeElement) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const typing = isTyping(document.activeElement);
+    // Cmd/Ctrl+Z takes back what the toast offers to undo
+    if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "z" && toastUndo && toastAct && !typing && !helpOpen()) {
+      ev.preventDefault();
+      toastAct();
+      return;
+    }
+    // Many keyboard layouts type [ ] / ? with Option or AltGr (which Windows
+    // reports as Ctrl+Alt): those still count as the plain key.
+    const symbol = ev.key.length === 1 && "[]/?".includes(ev.key);
+    const altGr = ev.getModifierState("AltGraph");
+    if (typing || ev.metaKey || (ev.ctrlKey && !(altGr && symbol)) || (ev.altKey && !symbol)) return;
     if (helpOpen()) return;
     if (ev.key === "?") {
       ev.preventDefault();
       openHelp();
       return;
     }
-    // inside the Tweaks panel, keys belong to its controls
+    if (ev.key === "t" || ev.key === "T") {
+      toggleTweaks();
+      return;
+    }
+    // inside the Tweaks panel, the other keys belong to its controls
     if (ev.target instanceof Element && ev.target.closest("#tweaks")) return;
     if (ev.key === "/") {
       ev.preventDefault();
@@ -4347,12 +4812,22 @@ async function boot() {
       toggleStill();
       return;
     }
+    // with nothing focused, the page itself takes Space / Enter and the arrows
+    const onPage = !document.activeElement || document.activeElement === document.body;
+    if (onPage && (ev.key === " " || ev.key === "Enter")) {
+      ev.preventDefault();
+      if (!ev.repeat) tapFromKeyboard();
+      return;
+    }
     let n = -1;
     const idx = ANIMALS.findIndex((a) => a.id === current);
-    if (ev.key === "]") n = (idx + 1) % ANIMALS.length;
-    else if (ev.key === "[") n = (idx - 1 + ANIMALS.length) % ANIMALS.length;
-    else if (/^[0-9]$/.test(ev.key)) n = ev.key === "0" ? 9 : Number(ev.key) - 1;
+    // the number row by position, so layouts that need Shift for digits (AZERTY) work unshifted
+    const digit = /^Digit([0-9])$/.exec(ev.code) || /^([0-9])$/.exec(ev.key);
+    if (ev.key === "]" || (onPage && ev.key === "ArrowRight")) n = (idx + 1) % ANIMALS.length;
+    else if (ev.key === "[" || (onPage && ev.key === "ArrowLeft")) n = (idx - 1 + ANIMALS.length) % ANIMALS.length;
+    else if (digit) n = digit[1] === "0" ? 9 : Number(digit[1]) - 1;
     if (n >= 0 && n < ANIMALS.length) {
+      ev.preventDefault();
       switchAnimal(ANIMALS[n].id);
       syncPicker();
     }
@@ -4377,6 +4852,7 @@ async function boot() {
       syncPicker();
       updateClock();
       renderShortcuts();
+      writeBootCache();
       if (settings.still !== prev.still) applyStill();
       redraw();
     });
@@ -4387,4 +4863,5 @@ async function boot() {
   else startLoop();
 }
 
-boot();
+// whatever happens while starting up, the top bar must not stay hidden
+boot().finally(() => delete document.documentElement.dataset.booting);

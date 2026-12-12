@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <title>New Tab</title>
+    <link rel="icon" href="icons/icon32.png" />
     <script src="theme-init.js"></script>
     <link rel="stylesheet" href="newtab.css" />
   </head>
@@ -22,14 +23,26 @@
     </svg>
 
     <header class="top-bar">
+      <div class="top-left">
+        <button type="button" class="tool-button glass icon-only" id="pauseToggle" aria-label="Pause animation" aria-pressed="false" aria-keyshortcuts="P" data-tip="Pause (P)">
+          <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14M16 5v14" /></svg>
+          <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M8 5.5 18.5 12 8 18.5z" /></svg>
+        </button>
+        <button type="button" class="tool-button glass icon-only" id="randomToggle" aria-label="Random animal each new tab" aria-pressed="false" data-tip="Random animal each new tab">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7h3c2 0 3.5 1 4.6 2.6l2.8 4.8C14.5 16 16 17 18 17h3M3 17h3c1.4 0 2.5-.5 3.4-1.4M21 7h-3c-1.4 0-2.5.5-3.4 1.4" />
+            <path d="m18 4 3 3-3 3M18 14l3 3-3 3" />
+          </svg>
+        </button>
+      </div>
       <div class="picker glass" id="picker" role="radiogroup" aria-label="Animal">
         <span class="thumb" aria-hidden="true"></span>
       </div>
       <div class="top-tools">
-        <button type="button" class="tool-button glass icon-only" id="helpToggle" aria-label="Keyboard shortcuts and tips" aria-keyshortcuts="?" title="Shortcuts and tips (?)">
+        <button type="button" class="tool-button glass icon-only" id="helpToggle" aria-label="Keyboard shortcuts and tips" aria-keyshortcuts="?" data-tip="Shortcuts and tips (?)">
           <span aria-hidden="true">?</span>
         </button>
-        <button type="button" class="tool-button glass" id="tweaksToggle" aria-expanded="false" aria-controls="tweaks">
+        <button type="button" class="tool-button glass" id="tweaksToggle" aria-expanded="false" aria-controls="tweaks" aria-keyshortcuts="T" data-tip="Tweaks (T)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
             <circle cx="16" cy="6" r="2" />
@@ -45,7 +58,7 @@
       <div class="tweaks-head">
         <h2 class="tweaks-title" id="tweaksTitle">Tweaks</h2>
         <div class="tweaks-actions">
-          <button type="button" class="pill" id="tweaksReset">Reset</button>
+          <button type="button" class="pill" id="tweaksReset" data-tip="Back to the default look, movement and power settings">Reset</button>
           <button type="button" class="pill icon" id="tweaksClose" aria-label="Close tweaks">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
           </button>
@@ -62,42 +75,54 @@
 
       <form class="composer glass" id="composer" role="search" autocomplete="off">
         <div class="composer-field">
-          <svg class="composer-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="composer-icon icon-search" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <circle cx="10.5" cy="10.5" r="6.5" />
             <path d="m15.5 15.5 5 5" />
           </svg>
+          <svg class="composer-icon icon-globe" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5" />
+            <path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5z" />
+          </svg>
           <input id="query" name="q" type="text" placeholder="Search or type a URL" aria-label="Search or type a URL" spellcheck="false" enterkeyhint="go" />
+          <span class="composer-keys" id="composerKeys" aria-hidden="true"></span>
         </div>
         <div class="composer-row">
           <nav class="shortcuts" id="shortcuts" aria-label="Most visited sites"></nav>
           <button type="submit" class="send" id="send" aria-label="Search" disabled>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 19V5M5 12l7-7 7 7" />
+              <path d="M5 12h14M12 5l7 7-7 7" />
             </svg>
           </button>
         </div>
       </form>
     </main>
 
-    <!-- visual only: screen readers get the same news from #announce -->
-    <p class="hint" id="hint" aria-hidden="true"></p>
+    <!-- Everything that pops up at the bottom shares one stack, so nothing overlaps. -->
+    <div class="bottom-stack">
+      <div class="welcome glass" id="welcome" role="region" aria-label="Welcome" hidden>
+        <p>Click anywhere to play with the animals. Pick another animal at the top, or press <kbd>?</kbd> for shortcuts.</p>
+        <div class="welcome-actions">
+          <button type="button" class="pill" id="welcomePersonal">Personalise</button>
+          <button type="button" class="pill" id="welcomeTips">Show tips</button>
+          <button type="button" class="pill" id="welcomeClose">Got it</button>
+        </div>
+      </div>
+
+      <div class="toast glass" id="toast" hidden>
+        <span class="toast-text"></span>
+        <button type="button" class="pill"></button>
+      </div>
+
+      <!-- visual only: screen readers get the same news from #announce -->
+      <p class="hint" id="hint" aria-hidden="true"></p>
+    </div>
     <p class="sr-only" id="announce" role="status"></p>
 
-    <div class="toast glass" id="toast" hidden>
-      <span class="toast-text"></span>
-      <button type="button" class="pill"></button>
-    </div>
+    <!-- one shared tooltip, placed by script next to whatever has a data-tip -->
+    <div class="tip" id="tip" aria-hidden="true" hidden></div>
 
-    <div class="welcome glass" id="welcome" hidden>
-      <p>Click anywhere to play with the animals. Pick another animal at the top, or press <kbd>?</kbd> for shortcuts.</p>
-      <div class="welcome-actions">
-        <button type="button" class="pill" id="welcomeTips">Show tips</button>
-        <button type="button" class="pill" id="welcomeClose">Got it</button>
-      </div>
-    </div>
-
-    <div class="help-backdrop" id="help" hidden>
-      <div class="help glass" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <dialog class="help-dialog" id="help" aria-labelledby="helpTitle">
+      <div class="help glass">
         <div class="help-head">
           <h2 id="helpTitle">Shortcuts and tips</h2>
           <button type="button" class="pill icon" id="helpClose" aria-label="Close">
@@ -108,14 +133,18 @@
         <dl class="keys">
           <dt><kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd></dt>
           <dd>Pick an animal (0 is the tenth)</dd>
-          <dt><kbd>[</kbd> <kbd>]</kbd></dt>
-          <dd>Previous / next animal</dd>
+          <dt><kbd>[</kbd> <kbd>]</kbd> or <kbd>←</kbd> <kbd>→</kbd></dt>
+          <dd>Previous / next animal, through all of them</dd>
+          <dt><kbd>Space</kbd></dt>
+          <dd>Play with the animals, like a click</dd>
           <dt><kbd>/</kbd></dt>
           <dd>Jump to the search box</dd>
           <dt><kbd id="helpMod">⌘</kbd> <kbd>Enter</kbd></dt>
           <dd>Search or open the address in a new tab</dd>
           <dt><kbd>P</kbd></dt>
           <dd>Pause or resume the animation</dd>
+          <dt><kbd>T</kbd></dt>
+          <dd>Open or close Tweaks</dd>
           <dt><kbd>?</kbd></dt>
           <dd>Show this help</dd>
           <dt><kbd>Esc</kbd></dt>
@@ -128,11 +157,15 @@
           <dt>Move the pointer</dt>
           <dd id="helpShy"></dd>
         </dl>
+        <details class="help-all">
+          <summary>What a click does for every animal</summary>
+          <dl class="keys" id="helpAll"></dl>
+        </details>
         <div class="help-actions">
           <button type="button" class="pill" id="helpTweaks">Open Tweaks</button>
         </div>
       </div>
-    </div>
+    </dialog>
 
     <script src="newtab.js"></script>
   </body>

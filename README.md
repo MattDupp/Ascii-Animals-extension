@@ -41,15 +41,16 @@ Pixel and ASCII animals drift through little scenes behind a frosted-glass searc
 - 🌅 **Time of day** — dawn, dusk and night tint the scene to match your clock, with stars in the night sky.
 - 🖱️ **A different game for every animal** — click empty space to plant flowers for the butterflies, feed the koi, toss the frogs a fly, call a turtle up close, send a hummingbird into a dive… Some animals also shy away from your cursor.
 - 🔍 **Glass search bar** — search with your default search engine or type a web address and press Enter.
-- ⭐ **Shortcuts** — your most visited sites, or a list of up to 8 sites you pick yourself, appear under the search bar.
+- ⭐ **Shortcuts** — your most visited sites, or a list of up to 8 sites you pick yourself, appear under the search bar, on two rows when they need the room.
 - 🌗 **Light and dark** — follows your system appearance (macOS, Windows), or pick one. In light mode the animals keep their real colours and cast a soft shadow on paper.
 - 🔋 **Battery friendly** — caps the frame rate at 60 fps (laptop screens often refresh at 120 Hz), drops to 30 fps on battery, and pauses after a few idle minutes.
 - 👋 **Greeting and clock** — a time-of-day greeting with your name, plus date and time (12 h or 24 h).
 - 🎛️ **Tweaks panel** — adjust speed, density, direction, size, cell size, ASCII trails, foreground blur and more.
 - 🎲 **Random animal mode** — a different animal on every new tab, never the same one twice in a row.
 - ☁️ **Synced settings** — your choices follow you across Chrome on every device signed in to the same profile.
-- ⌨️ **Keyboard friendly** — shortcuts for everything; press `?` to see them all.
-- ♿ **Accessible** — a pause key (`P`), screen-reader announcements, visible focus, and slower motion when your system's *reduce motion* setting is on.
+- ⌨️ **Keyboard friendly** — shortcuts for everything, on any keyboard layout; press `?` to see them all. `Space` plays with the animals like a click.
+- ⏯️ **Pause and shuffle buttons** — in the top-left corner: freeze the scene, or get a different animal on every new tab.
+- ♿ **Accessible** — a pause button and key (`P`), screen-reader announcements, visible focus, and slower motion when your system's *reduce motion* setting is on. Follows the system's *increase contrast*, *reduce transparency* and forced-colours settings.
 - 🪶 **Lightweight** — plain HTML, CSS and JavaScript. No frameworks, no build step, no network requests.
 
 ## Gallery
@@ -106,7 +107,7 @@ Open `chrome://extensions` and click **Remove** on *ASCII Animals New Tab*. Your
 
 ### Choosing an animal
 
-Click an animal in the bar at the top of the page, or press its key. `[` and `]` step through all of them.
+Click an animal in the bar at the top of the page, or press its key. `[` and `]` (or `←` and `→`) step through all of them. The number keys go by position on the keyboard, so they work without Shift on layouts such as AZERTY.
 
 | Key | Animal | Scene | What a click does |
 | :-: | --- | --- | --- |
@@ -122,14 +123,23 @@ Click an animal in the bar at the top of the page, or press its key. `[` and `]`
 | `0` | 🐢 Sea turtles | Reef | The nearest turtle swims up towards you, growing as it rises, then dives back down. |
 | `[` `]` | 🐦 Hummingbirds | Garden | A hummingbird climbs above the spot and swoops down through it in a big U. They avoid your cursor. |
 
-You can also use the arrow keys, `Home` and `End` while the animal bar has focus. On a narrow window the bar shows coloured dots, with the name of the current animal.
+You can also use the arrow keys, `Home` and `End` while the animal bar has focus. On a narrow window the bar shows coloured dots, with the name of the current animal; point at a dot to see its name. On a very narrow window the bar scrolls sideways.
+
+With **Random animal** on, picking an animal only lasts for that tab. The page says so and offers **Keep** to stay with your pick.
+
+### Playing
+
+Click empty space to play (the table above says what each animal does), or press **Space** or **Enter** while nothing is focused: it acts at the pointer, or at a random spot. The **?** dialog lists every animal's game.
+
+The two buttons in the top-left corner **pause / resume** the animation (same as `P`) and turn **Random animal** on or off. While the scene is paused a click can't do anything, so the page reminds you to press `P`.
 
 ### Searching
 
 - Press **`/`** to jump into the search box (or just click it).
 - Type a search and press **Enter** — it uses your browser's default search engine.
 - Type a web address like `github.com` or `localhost:3000` and press **Enter** to go straight there.
-- Hold **⌘** (Mac) or **Ctrl** while pressing **Enter** to open the result in a new tab.
+- Hold **⌘** (Mac) or **Ctrl** while pressing **Enter** to open the result in a new tab. The same goes for a ⌘/Ctrl-click or a middle-click on the arrow button.
+- While you type, the icon turns into a globe when Enter will open an address rather than search.
 - **Esc** clears the box; press it again to leave the box.
 
 > 💡 Chrome always puts the cursor in the address bar when you open a new tab, and extensions aren't allowed to take that focus away. Click the page or press `/` once it has focus.
@@ -141,44 +151,52 @@ Press **`?`** (or the **?** button next to Tweaks) to see these on the page.
 | Shortcut | Action |
 | --- | --- |
 | `1` – `9`, `0` | Switch animal (`0` is the tenth) |
-| `[` `]` | Previous / next animal |
+| `[` `]` or `←` `→` | Previous / next animal, through all of them |
+| `Space` or `Enter` | Play with the animals, like a click (when nothing is focused) |
 | `/` | Focus the search box |
 | `Enter` | Search / open the typed address |
 | `⌘`/`Ctrl` + `Enter` | Search / open it in a new tab |
 | `P` | Pause or resume the animation |
+| `T` | Open or close Tweaks |
 | `?` | Show shortcuts and tips |
-| `Esc` | Close the help or Tweaks panel; clear the search box |
-| `←` `→` `Home` `End` | Move between animals in the picker |
+| `Esc` | Close the help, then Tweaks, then any message; clear the search box |
+| `⌘`/`Ctrl` + `Z` | Undo a Tweaks reset while its message is showing |
+| `Home` `End` | First / last animal, while the picker has focus |
 
 ## Tweaks (settings)
 
-Click **Tweaks** in the top-right corner to open the settings panel. Changes apply instantly and are saved with Chrome sync. **Reset** restores the defaults for everything except the **You** section, your animal and the pause, and offers **Undo** for a few seconds.
+Click **Tweaks** in the top-right corner (or press `T`) to open the settings panel. Changes apply instantly and are saved with Chrome sync. On a window too narrow to show both, the page slides over so the panel doesn't cover the search bar.
+
+- **Double-click a slider** (or its value) to put it back to its default; the small tick on the track marks that default. `Backspace` does the same while the slider has focus.
+- **Reset** restores the defaults for everything except the **You** section, your animal, Random animal and the pause. It offers **Undo** for a few seconds: the message waits while you point at it, and `⌘`/`Ctrl` + `Z` works too.
 
 | Section | Setting | What it does |
 | --- | --- | --- |
 | **You** | Your name | Adds your name to the greeting ("Good morning, Sam"). |
-| | 24-hour clock | Switches the clock between `1:40 PM` and `13:40`. |
-| | Show shortcuts | Shows or hides the shortcuts under the search bar. |
-| | Shortcuts | **Most visited** uses Chrome's top sites. **My sites** uses your own list: type an address (and an optional name), press **Add**. Use ↑ ↓ to reorder and ✕ to remove. Up to 8 sites. If they don't all fit, scroll the row sideways. |
-| **New tab** | Random animal each new tab | Picks a different animal on every new tab, never the same twice in a row. Turn it off to go back to your own pick. |
-| **Interaction** | Click reach | How far a click reaches: which crabs dig in, how far koi notice food, how wide the minnows' ball pulls. |
-| **Movement** | Density | How many animals are on screen. |
+| | 24-hour clock | Switches the clock between `1:40 PM` and `13:40`. Starts out matching your system's region. |
+| | Show site shortcuts | Shows or hides the shortcuts under the search bar. |
+| | Shortcuts from | **Most visited** uses Chrome's top sites. **My sites** uses your own list: type an address (and an optional name), press **Add**. Click a site's name to edit it, use ↑ ↓ to reorder and ✕ to remove. An empty list offers **Copy my most visited sites** as a starting point. Up to 8 sites. |
+| **Animals** | Random animal each new tab | Picks a different animal on every new tab, never the same twice in a row. Turn it off to go back to your own pick. Also the shuffle button in the top-left corner. |
+| | Density | How many animals are on screen. |
 | | Speed | How fast they move. |
-| | Direction | The main direction of travel (remembered per animal; the label names the animal). |
+| | Size | How big the animals are. |
+| | Direction | The main direction of travel, shown as a compass arrow (remembered per animal; the label names the animal). |
 | | Spread | How much individual animals stray from that direction (remembered per animal). |
 | | Sway | How much they wobble and drift as they go. |
+| | Click reach | How far a click reaches: which crabs dig in, how far koi notice food, how wide the minnows' ball pulls. |
 | **Look** | Theme | **Auto** follows your system's light/dark appearance; **Dark** or **Light** fixes it. |
 | | Scenery | Draws each animal's backdrop: meadow, pond, sky, sea floor… Off gives a plain background. |
 | | Time of day | Tints the scene for dawn, dusk and night, following your clock. |
-| | Size | How big the animals are. |
 | | Depth | How much near and far animals differ in size and brightness. |
 | | Cell size | The size of each pixel / ASCII cell. |
 | | ASCII trails | Leaves fading ASCII characters behind moving animals. |
 | | Foreground blur | Adds large, out-of-focus animals in front for a depth-of-field effect. |
-| **Power** | Pause animation | Freezes the scene until you turn it back on. Same as pressing `P`. |
-| | Frame rate | Caps how often the scene is drawn: **30**, **60** (default) or **Max** (your screen's refresh rate, e.g. 120 Hz on a MacBook Pro). |
-| | Battery saver | When your laptop is unplugged, drops to 30 fps and turns off foreground blur and drifting particles. On by default. |
+| **Power** | Pause animation | Freezes the scene until you turn it back on. Same as pressing `P` or the pause button in the top-left corner. |
+| | Frame rate | Caps how often the scene is drawn: **30 fps**, **60 fps** (default) or **Max** (your screen's refresh rate, e.g. 120 Hz on a MacBook Pro). |
+| | Battery saver | When your laptop is unplugged, drops to 30 fps and turns off foreground blur and drifting particles. On by default; the row says when it is active. |
 | | Pause when idle | Freezes the animation after this many minutes without mouse or keyboard input (default 3). Move the mouse to wake it. |
+
+The bottom of the panel shows the version and a link back to the shortcuts and tips.
 
 ## Permissions
 
@@ -270,7 +288,7 @@ Open **Tweaks** and lower *Density*, turn off *Foreground blur*, or raise *Cell 
 
 After a few minutes without input the scene pauses to save power ("Paused to save power" at the bottom). Move the mouse or press a key to wake it, or set *Pause when idle* to *never* in **Tweaks → Power**.
 
-If it says "Animation paused", you (or the `P` key) paused it: press `P` again or turn off *Pause animation* in **Tweaks → Power**.
+If it says "Animation paused", you (or the `P` key) paused it: the button in the top-left corner shows a play icon. Click it, press `P` again or turn off *Pause animation* in **Tweaks → Power**.
 </details>
 
 ## Contributing

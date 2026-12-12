@@ -8,5 +8,9 @@
     pref = "auto";
   }
   const dark = pref === "dark" || (pref !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const root = document.documentElement;
+  root.dataset.theme = dark ? "dark" : "light";
+  // The top bar is built by newtab.js; it stays hidden until then, so it fades
+  // in once, complete. newtab.js removes this when it has finished starting up.
+  root.dataset.booting = "";
 })();
